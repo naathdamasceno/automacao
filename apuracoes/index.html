@@ -1081,7 +1081,9 @@ function blocoManuais(a,e){
 }
 
 
-/* ═══ Winthor TXT (layout C3 PC Sistemas, largura fixa 279, CRLF) ═══ */
+/* ═══ Winthor TXT (layout C3 PC Sistemas, largura fixa 323, CRLF) — conferido com TXT aceito pela rotina 2127 (Benja 10/2026):
+   1-2 C3 | 3-12 nº | 13-24 conta | 25-32 data | 33 D/C | 34-93 doc (60) | 94-115 valor (22) | 116-119 cód. hist. (0000) |
+   120-319 histórico (200) | 320 N | 321-322 filial | 323 espaço ═══ */
 function txtAscii(s){
   return String(s===null||s===undefined?'':s).replace(/\r?\n/g,' ').toUpperCase()
     .replace(/§/g,'S').replace(/º/g,'o').replace(/ª/g,'a').replace(/°/g,'o')
@@ -1091,15 +1093,18 @@ function padE(v,n){var s=String(v===null||v===undefined?'':v);return s.length>=n
 function padD(v,n){var s=String(v===null||v===undefined?'':v);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length);}
 function linhaTxtC3(r){
   /* r = ['C3',num,conta,DDMMAAAA,'D'|'C',doc,valor22,codH,hist,'N',_,filial] (mesmo array do XLSX) */
-  return 'C3'+String(r[1]).padStart(10,'0')+padE(r[2],12)+String(r[3])+r[4]+padE(r[5]?r[5]:'',15)+
-    String(r[6])+padE(r[7],4)+padD(txtAscii(r[8]),200)+(r[9]||'N')+'0'+padE(r[11],2)+' ';
+  return 'C3'+String(r[1]).padStart(10,'0')+padE(r[2],12)+String(r[3])+r[4]+padE(r[5]?r[5]:'',60)+
+    String(r[6])+String(r[7]===null||r[7]===undefined?'':r[7]).trim().padStart(4,'0').slice(-4)+
+    padD(txtAscii(r[8]),200)+(r[9]||'N')+padE(r[11],2)+' ';
 }
 function winRowsParaTxt(rows,cab){
-  var linhas=[padD(String(cab||''),14)].concat(rows.map(linhaTxtC3));
+  /* cabeçalho só se a empresa tiver um cadastrado — o TXT aceito pelo Winthor não tem cabeçalho */
+  var c=String(cab||'').trim();
+  var linhas=(c?[padD(c,14)]:[]).concat(rows.map(linhaTxtC3));
   return linhas.join('\r\n')+'\r\n';
 }
-/* Cabeçalho (1ª linha) do TXT — cadastro da empresa; padrão igual ao arquivo de referência da 4E */
-var TXT_CAB_PADRAO='0001641';
+/* Cabeçalho (1ª linha) do TXT — cadastro da empresa; vazio = sem cabeçalho (igual ao TXT aceito pelo Winthor) */
+var TXT_CAB_PADRAO='';
 function txtCab(e){var c=e&&e.mapeamento&&e.mapeamento.txt_cab;return String(c||TXT_CAB_PADRAO).trim();}
 /* Formato do arquivo Winthor (XLSX ou TXT), escolhido nas abas e lembrado neste navegador */
 var FMT_KEY='apur_fmt_win';
@@ -2615,7 +2620,7 @@ function buildMapaPC(mapa){
 function addTipoExtraPC(){var l=document.getElementById('tipos-lista-pc');if(!l)return;var div=document.createElement('div');div.innerHTML=tipoCard('pcextra_'+Date.now(),'Novo tipo','','','',true);l.appendChild(div.firstChild);}
 function buildCodH(mapa){
   return '<div class="grid2" style="max-width:460px"><div class="field"><label for="wt-codh">Código de Histórico</label><input type="text" id="wt-codh" value="'+esc(mapa.cod_h||'')+'" placeholder="ex: 24"></div>'+
-    '<div class="field"><label for="wt-txtcab">Cabeçalho do TXT Winthor <span style="font-weight:300;color:#aaa;font-size:11px">(1ª linha)</span></label><input type="text" id="wt-txtcab" maxlength="14" value="'+esc(mapa.txt_cab||'')+'" placeholder="'+TXT_CAB_PADRAO+'"></div></div>'+
+    '<div class="field"><label for="wt-txtcab">Cabeçalho do TXT Winthor <span style="font-weight:300;color:#aaa;font-size:11px">(1ª linha)</span></label><input type="text" id="wt-txtcab" maxlength="14" value="'+esc(mapa.txt_cab||'')+'" placeholder="(sem cabeçalho)"></div></div>'+
     '<div class="alert alert-info" style="margin-bottom:8px"><i class="ti ti-info-circle"></i><span>Mesmo código de histórico usado em todos os lançamentos desta empresa (Domínio ou Winthor). As contas débito/crédito de cada tipo de lançamento são configuradas abaixo, por tipo.</span></div>';
 }
 function salvarEmp(k){
