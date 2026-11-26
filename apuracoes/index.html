@@ -2856,6 +2856,33 @@ function cfConferir(o){
       contabil:contabil,fiscal:fiscal,dif:dif,pdf:pdf,difPdf:difPdf,regra:rg.txt,status:status,origem:g.origem,
       temPdf:temPdf,noPdf:temPdf?!!pl:null,obs:obs.join('; '),aplic:aplic,nlin:g.nlin};
   });
+  /* Diferenças que se compensam dentro da mesma regra (mesma seção, filial e tipo): ex. CFOP 2102 +X e
+     2403 −X, ambos regra 4 → OK. Compensa quando há outra linha com o valor oposto ou quando a soma
+     das diferenças da regra dá zero. Vale para a Diferença (Contábil − Fiscal) e para a Dif. x PDF. */
+  var balde={};
+  linhas.forEach(function(l){
+    if(l.origem!=='Planilha'||!l.regra||l.regra==='CFOP não cadastrado')return;
+    var k=l.secao+'|'+l.fil+'|'+l.tipo+'|'+l.regra;(balde[k]=balde[k]||[]).push(l);l._bk=k;
+  });
+  var compensa=function(l,campo){
+    var v=l[campo];if(v===null||!(Math.abs(v)>CF_TOL)||!l._bk)return null;
+    var b=balde[l._bk],soma=0,par=false;
+    b.forEach(function(x){var w=x[campo];if(w===null)return;soma+=w;if(x!==l&&cfR2(w)===cfR2(-v))par=true;});
+    if(!par&&Math.abs(cfR2(soma))>CF_TOL)return null;
+    return b.filter(function(x){return x!==l&&x[campo]!==null&&Math.abs(x[campo])>CF_TOL;}).map(function(x){return x.cfop;});
+  };
+  linhas.forEach(function(l){
+    l.compDif=false;l.compPdf=false;
+    if(l.status!=='Diferença')return;
+    var cd=compensa(l,'dif'),cp=compensa(l,'difPdf');
+    l.compDif=!!cd;l.compPdf=!!cp;
+    var resta=(Math.abs(l.dif)>CF_TOL&&!cd)||(l.difPdf!==null&&Math.abs(l.difPdf)>CF_TOL&&!cp);
+    if(resta)return;
+    var cfs=(cd||[]).concat(cp||[]).filter(function(x,i,a){return a.indexOf(x)===i;});
+    l.status=l.regra==='CFOP não cadastrado'?'Sem regra':(l.aplic&&!l.temPdf)?'Não validada':'OK';
+    l.obs=(l.obs?l.obs+'; ':'')+'Compensa com CFOP '+cfs.join(', ')+' (mesma regra '+l.regra+')';
+  });
+  linhas.forEach(function(l){delete l._bk;});
   /* descrição para CFOP só no PDF: pega de outra linha do mesmo CFOP ou das regras */
   linhas.forEach(function(l){
     if(l.desc)return;
@@ -2959,7 +2986,7 @@ function cfMontarWorkbook(ExcelJS,ctx){
   [11,22,6,10,13].forEach(function(w,i){wf.getColumn(i+1).width=w;});
 
   /* Conferência Fiscal */
-  var R0=13,RN=Math.max(R0,R0+res.linhas.length-1),rngM='$M$'+R0+':$M$'+(RN+500),rngL='$L$'+R0+':$L$'+(RN+500);
+  var R0=13,RN=Math.max(R0,R0+res.linhas.length-1),RE=RN+500,rngM='$M$'+R0+':$M$'+(RN+500),rngL='$L$'+R0+':$L$'+(RN+500);
   conf.getCell('A1').value='Conferência Fiscal x Contábil por CFOP — '+(ctx.nomeEmp||G)+(ctx.mesano?' — '+ctx.mesano:'');
   conf.getCell('A1').font={bold:true,size:14};
   conf.getCell('A3').value='Grupo:';conf.getCell('A3').font={bold:true};
@@ -2982,7 +3009,7 @@ function cfMontarWorkbook(ExcelJS,ctx){
   });
   conf.getCell('A10').value='Diferença = Contábil (soma do grupo) − Fiscal. Positivo = contabilidade a maior; negativo = falta contabilizar. Dif. x PDF = Fiscal − PDF (TOTAL x Contábil do PDF; ICMS x Imposto creditado/debitado).';
   conf.getCell('A10').font={italic:true,size:9,color:{argb:'FF5F5E5A'}};
-  var cab=['Seção','Filial','UF','CFOP','Descrição','Tipo','Contábil','Fiscal','Diferença','Valor PDF','Dif. Fiscal x PDF','Regra','Status','Origem','PDF da filial?','CFOP no PDF?','Observação'];
+  var cab=['Seção','Filial','UF','CFOP','Descrição','Tipo','Contábil','Fiscal','Diferença','Valor PDF','Dif. Fiscal x PDF','Regra','Status','Origem','PDF da filial?','CFOP no PDF?','Observação','Compensa Dif.?','Compensa Dif. PDF?'];
   conf.getRow(12).values=cab;estiloCab(conf.getRow(12));
   res.linhas.forEach(function(l,i){
     var r=R0+i,B=baseNome[l.secao],row=conf.getRow(r);
@@ -2994,19 +3021,23 @@ function cfMontarWorkbook(ExcelJS,ctx){
     row.getCell(5).value=l.desc;row.getCell(6).value=l.tipo;
     row.getCell(7).value={formula:'SUMIFS('+B+'!$H:$H,'+crit+')',result:l.contabil};
     row.getCell(8).value={formula:'IF($N'+r+'="Só no PDF",$J'+r+',_xlfn.MAXIFS('+B+'!$I:$I,'+crit+'))',result:l.fiscal};
-    row.getCell(9).value={formula:'G'+r+'-H'+r,result:l.dif};
+    row.getCell(9).value={formula:'ROUND(G'+r+'-H'+r+',2)',result:l.dif};
     row.getCell(10).value=l.aplic?{formula:'IF($O'+r+'="Sim",SUMIFS(Apuracao_PDF!$'+(l.tipo==='TOTAL'?'E':'G')+':$'+(l.tipo==='TOTAL'?'E':'G')+',Apuracao_PDF!$B:$B,$B'+r+',Apuracao_PDF!$C:$C,$A'+r+',Apuracao_PDF!$D:$D,$D'+r+'),"")',result:l.pdf===null?'':l.pdf}:'';
-    row.getCell(11).value={formula:'IF($J'+r+'="","",$H'+r+'-$J'+r+')',result:l.difPdf===null?'':l.difPdf};
+    row.getCell(11).value={formula:'IF($J'+r+'="","",ROUND($H'+r+'-$J'+r+',2))',result:l.difPdf===null?'':l.difPdf};
     row.getCell(12).value=colRegra?{formula:'IFERROR(INDEX('+IND(shR,colRegra)+',MATCH($D'+r+','+IND(shR,colCfop)+',0))&"","CFOP não cadastrado")',result:l.regra}:'';
-    row.getCell(13).value={formula:'IF($N'+r+'="Só no PDF","Falta na planilha",IF(AND($J'+r+'<>"",$P'+r+'="Não"),"Falta no PDF",IF(OR(ABS($I'+r+')>0.005,IF($K'+r+'="",0,ABS($K'+r+'))>0.005),"Diferença",IF($L'+r+'="CFOP não cadastrado","Sem regra",IF(AND(OR($F'+r+'="TOTAL",$F'+r+'="ICMS"),$O'+r+'="Não"),"Não validada","OK")))))',result:l.status};
+    row.getCell(13).value={formula:'IF($N'+r+'="Só no PDF","Falta na planilha",IF(AND($J'+r+'<>"",$P'+r+'="Não"),"Falta no PDF",IF(OR(AND(ABS($I'+r+')>0.005,$R'+r+'<>"Sim"),AND(IF($K'+r+'="",0,ABS($K'+r+'))>0.005,$S'+r+'<>"Sim")),"Diferença",IF($L'+r+'="CFOP não cadastrado","Sem regra",IF(AND(OR($F'+r+'="TOTAL",$F'+r+'="ICMS"),$O'+r+'="Não"),"Não validada","OK")))))',result:l.status};
     row.getCell(14).value=l.origem;
     row.getCell(15).value={formula:'IF(COUNTIF(Apuracao_PDF!$B:$B,$B'+r+')>0,"Sim","Não")',result:l.temPdf?'Sim':'Não'};
     row.getCell(16).value={formula:'IF($O'+r+'="Sim",IF(COUNTIFS(Apuracao_PDF!$B:$B,$B'+r+',Apuracao_PDF!$C:$C,$A'+r+',Apuracao_PDF!$D:$D,$D'+r+')>0,"Sim","Não"),"")',result:l.temPdf?(l.noPdf?'Sim':'Não'):''};
     row.getCell(17).value=l.obs;
+    var bk=function(col){return '$A$'+R0+':$A$'+RE+',$A'+r+',$B$'+R0+':$B$'+RE+',$B'+r+',$F$'+R0+':$F$'+RE+',$F'+r+',$L$'+R0+':$L$'+RE+',$L'+r+',$N$'+R0+':$N$'+RE+',"Planilha"';};
+    var comp=function(c){return 'IF(OR(IF($'+c+r+'="",0,ABS($'+c+r+'))<=0.005,$L'+r+'="",$L'+r+'="CFOP não cadastrado",$N'+r+'<>"Planilha"),"",IF(OR(COUNTIFS($'+c+'$'+R0+':$'+c+'$'+RE+',-$'+c+r+','+bk()+')>0,ABS(SUMIFS($'+c+'$'+R0+':$'+c+'$'+RE+','+bk()+'))<=0.005),"Sim",""))';};
+    row.getCell(18).value={formula:comp('I'),result:l.compDif?'Sim':''};
+    row.getCell(19).value={formula:comp('K'),result:l.compPdf?'Sim':''};
   });
-  [9,7,5,7,44,8,15,15,14,15,15,16,16,11,8,8,60].forEach(function(w,i){conf.getColumn(i+1).width=w;});
+  [9,7,5,7,44,8,15,15,14,15,15,16,16,11,8,8,60,10,10].forEach(function(w,i){conf.getColumn(i+1).width=w;});
   ['G','H','I','J','K'].forEach(function(L){for(var r=R0;r<=RN;r++)conf.getCell(L+r).numFmt=CF_NUMFMT;});
-  conf.autoFilter={from:{row:12,column:1},to:{row:12,column:17}};
+  conf.autoFilter={from:{row:12,column:1},to:{row:12,column:19}};
   var cor=function(txt,bg,fg){return{type:'containsText',operator:'containsText',text:txt,style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:bg}},font:{color:{argb:fg}}}};};
   conf.addConditionalFormatting({ref:'M'+R0+':M'+(RN+500),rules:[
     {type:'cellIs',operator:'equal',formulae:['"OK"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFC9F7E2'}},font:{color:{argb:'FF00682F'}}}},
