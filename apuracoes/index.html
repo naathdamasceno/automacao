@@ -76,6 +76,16 @@ h2{font-size:18px;font-weight:700;margin-bottom:4px}
 .tipo-contas{font-size:11px;color:#888;font-family:monospace;margin-top:2px}
 .tipo-body{display:none;margin-top:.75rem;border-top:0.5px solid #F0F0F0;padding-top:.75rem}
 .tipo-body.open{display:block}
+.cf-chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.cf-chip{border-radius:10px;padding:8px 10px;border:0.5px solid #E5E5E5}
+.cf-chip .cf-n{font-size:22px;font-weight:600;line-height:1.1}
+.cf-chip .cf-l{font-size:11px;font-weight:500}
+.cf-chip .cf-d{font-size:10px;margin-top:3px;opacity:.85;line-height:1.4}
+.cf-chip.good{background:#C9F7E2;color:#00682F}.cf-chip.bad{background:#FFE5E5;color:#A32D2D}
+.cf-chip.warn{background:#FFF1D6;color:#854F0B}.cf-chip.info{background:#E6F1FB;color:#185FA5}
+.cf-tab td.n{text-align:right}
+.cf-st{display:inline-block;padding:1px 7px;border-radius:100px;font-family:'Poppins',sans-serif;font-size:10px;font-weight:500}
+.cf-ok{background:#C9F7E2;color:#00682F}.cf-bad{background:#FFE5E5;color:#A32D2D}.cf-warn{background:#FFF1D6;color:#854F0B}.cf-info{background:#E6F1FB;color:#185FA5}
 .preview-wrap{overflow-x:auto}
 .preview-table{width:100%;border-collapse:collapse;font-size:11px}
 .preview-table th{background:#000;color:#0AE18C;font-weight:500;padding:4px 6px;text-align:left;white-space:nowrap}
@@ -437,6 +447,7 @@ function onEmpresasChanged(){
   if(document.getElementById('prev-card-pc'))renderPreviewPC();
   if(document.getElementById('prev-card-dp'))renderPreviewDP();
   refreshCardsSemArquivo();
+  cfRefreshEmp();
 }
 
 /* ── Download de arquivos: no Claude passa pela confirmação do visualizador; localmente, download direto.
@@ -498,15 +509,17 @@ function renderMain(){
       '<button class="tab active" onclick="sTab(\'apuracao\',this)"><i class="ti ti-chart-bar"></i> Apuração</button>'+
       '<button class="tab" onclick="sTab(\'piscofins\',this)"><i class="ti ti-file-spreadsheet"></i> PIS/COFINS</button>'+
       '<button class="tab" onclick="sTab(\'depreciacao\',this)"><i class="ti ti-building-warehouse"></i> Depreciação</button>'+
+      '<button class="tab" onclick="sTab(\'conferencia\',this)"><i class="ti ti-scale"></i> Conferência</button>'+
       (p.canEdit?'<button class="tab" onclick="sTab(\'empresas\',this)"><i class="ti ti-building"></i> Empresas</button>':'')+
       (ME.isAdmin?'<button class="tab" onclick="sTab(\'usuarios\',this)"><i class="ti ti-users"></i> Usuários</button>':'')+
     '</div>'+
     '<div class="pane active" id="pane-apuracao">'+paneApuracao()+'</div>'+
     '<div class="pane" id="pane-piscofins">'+panePisCofins()+'</div>'+
     '<div class="pane" id="pane-depreciacao">'+paneDepreciacao()+'</div>'+
+    '<div class="pane" id="pane-conferencia">'+paneConferencia()+'</div>'+
     (p.canEdit?'<div class="pane" id="pane-empresas">'+paneEmpresas()+'</div>':'')+
     (ME.isAdmin?'<div class="pane" id="pane-usuarios">'+paneUsuarios()+'</div>':'');
-  setupDrop();setupDropPC();setupDropDP();onEmpresasChanged();
+  setupDrop();setupDropPC();setupDropDP();setupDropCF();onEmpresasChanged();
   if(ME.isAdmin)carregarUsuarios();
 }
 function boot(){
@@ -539,7 +552,7 @@ function doLogout(){
   if(_canalEmpresas){sb.removeChannel(_canalEmpresas);_canalEmpresas=null;}
   sb.auth.signOut().finally(function(){
     ME.login='';ME.nome='';ME.perfil='';ME.isAdmin=false;ME.canEdit=false;
-    db.empresas={};arquivos=[];arquivosPC=[];arquivosDP=[];
+    db.empresas={};arquivos=[];arquivosPC=[];arquivosDP=[];CF.empresa='';CF.bases={E:null,S:null};CF.pdfs=[];CF.regrasTmp=null;CF.res=null;CF.avisos=[];
     renderLogin();
   });
 }
@@ -708,6 +721,7 @@ function sTab(id,el){
   if(id==='apuracao'){setupDrop();renderPreviewAll();}
   if(id==='piscofins'){setupDropPC();renderPreviewPC();}
   if(id==='depreciacao'){setupDropDP();renderPreviewDP();}
+  if(id==='conferencia'){setupDropCF();cfRender();}
 }
 
 /* ══════════════════ APURAÇÃO ══════════════════ */
@@ -2677,6 +2691,517 @@ function salvarEmp(k){
     st.textContent='Empresa salva.';st.className='status-msg ok';
     setTimeout(function(){var f=document.getElementById('emp-form');if(f)f.innerHTML='';},700);
   }).catch(function(err){st.textContent=msgErroBase(err);st.className='status-msg err';});
+}
+
+/* ══════════════════ CONFERÊNCIA FISCAL (Fiscal x Contábil por CFOP) ══════════════════
+   Entradas: extração do sistema (Entradas/Saídas), PDFs do Registro de Apuração de ICMS (P9,
+   um por filial) e a planilha de regras de CFOP (salva no cadastro da empresa, em
+   mapeamento._regras_cfop). Saída: prévia na tela + Excel com as abas e fórmulas. */
+var CF={avisos:[],empresa:'',bases:{E:null,S:null},pdfs:[],regrasTmp:null,res:null,soDiv:false};
+var CF_TIPOS=['ICMS','PIS','COFINS','IPI','TOTAL'];
+var CF_SECAO={E:'Entradas',S:'Saídas'};
+var CF_TOL=0.005;
+function cfR2(v){return Math.round((Number(v)||0)*100)/100;}
+function cfNum(v){
+  if(typeof v==='number')return v;
+  if(v===null||v===undefined||v==='')return 0;
+  var s=String(v).trim();
+  if(/,\d{1,2}$/.test(s))s=s.replace(/\./g,'').replace(',','.');
+  var n=parseFloat(s);return isNaN(n)?0:n;
+}
+function cfNorm(s){return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();}
+function cfFmtCnpj(c){var d=normCnpj(c);return d.length===14?d.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,'$1.$2.$3/$4-$5'):String(c||'');}
+function cfSigla(e){
+  var m=e&&e.mapeamento&&e.mapeamento._regras_cfop;
+  if(m&&m.grupo)return m.grupo;
+  return (cfNorm(e&&e.nome||'GRUPO').split(' ')[0]||'GRUPO').replace(/[^A-Z0-9]/g,'')||'GRUPO';
+}
+
+/* ── leitura da extração (Base_Entradas / Base_Saidas) ── */
+function cfLerBase(aoa,nomeArq){
+  var hi=-1,h=null;
+  for(var i=0;i<Math.min(aoa.length,10);i++){
+    var row=(aoa[i]||[]).map(cfNorm);
+    if(row.indexOf('TIPO')>=0&&row.indexOf('CFOP')>=0&&row.indexOf('VALORCONTABIL')>=0){hi=i;h=row;break;}
+  }
+  if(hi<0)return null;
+  var ix=function(n){return h.indexOf(n);};
+  var c={tipo:ix('TIPO'),fil:ix('CODFILIAL'),red:ix('CODREDUZIDO_PC'),conta:ix('CONTA'),nat:ix('NATUREZA'),cfop:ix('CFOP'),desc:ix('DESCRICAO'),vc:ix('VALORCONTABIL'),vf:ix('VALORFISCAL')};
+  var linhas=[],nE=0,nS=0;
+  for(var j=hi+1;j<aoa.length;j++){
+    var r=aoa[j]||[];
+    var tipo=cfNorm(r[c.tipo]);
+    if(!tipo)continue; /* linha de total da extração */
+    var cfop=parseInt(String(r[c.cfop]==null?'':r[c.cfop]).replace(/\D/g,''),10);
+    if(!cfop)continue;
+    var d=String(cfop).charAt(0);
+    if(d==='1'||d==='2'||d==='3')nE++;else if(d==='5'||d==='6'||d==='7')nS++;
+    linhas.push({tipo:tipo,fil:String(r[c.fil]==null?'':r[c.fil]).trim(),conta:c.conta>=0?String(r[c.conta]||''):'',cfop:cfop,
+      desc:c.desc>=0?String(r[c.desc]||'').trim():'',vc:cfNum(r[c.vc]),vf:c.vf>=0?cfNum(r[c.vf]):0});
+  }
+  var n=cfNorm(nomeArq);
+  var secao=/SAIDA/.test(n)?'S':/ENTRADA/.test(n)?'E':(nS>nE?'S':'E');
+  return{secao:secao,linhas:linhas,aoa:aoa.slice(hi),arquivo:nomeArq};
+}
+/* ── leitura da planilha de regras (abas Entradas e Saídas) ── */
+function cfLerRegras(wb){
+  var ent=null,sai=null;
+  wb.SheetNames.forEach(function(n){
+    var k=cfNorm(n);
+    var aoa=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null,raw:true});
+    if(!aoa.length||cfNorm((aoa[0]||[])[0]).indexOf('CFOP')!==0)return;
+    if(/ENTRADA/.test(k))ent=aoa;else if(/SAIDA/.test(k))sai=aoa;
+  });
+  if(!ent&&!sai)return null;
+  var limpa=function(aoa,nc){
+    if(!aoa)return{cab:[],linhas:[]};
+    var cab=(aoa[0]||[]).slice(0,nc).map(function(x){return x==null?'':String(x).trim();});
+    var linhas=aoa.slice(1).filter(function(r){return r&&r.some(function(x){return x!==null&&String(x).trim()!=='';});})
+      .map(function(r){var o=[];for(var i=0;i<nc;i++){var v=r[i];o.push(v===undefined?null:(typeof v==='string'?v.trim():v));}return o;});
+    return{cab:cab,linhas:linhas};
+  };
+  return{entradas:limpa(ent,9),saidas:limpa(sai,7)};
+}
+/* Regra do CFOP conforme o TIPO. Entradas: D Regra | F ICMS | G PIS e COFINS.
+   Saídas: D Regra Fiscal | E ICMS | F PIS e COFINS. CFOP 1/5 na coluna A, 2/6 na B. */
+var CF_COL_REGRA={E:{TOTAL:3,ICMS:5,PIS:6,COFINS:6},S:{TOTAL:3,ICMS:4,PIS:5,COFINS:5}};
+function cfRegra(regras,secao,cfop,tipo){
+  var tab=regras&&(secao==='E'?regras.entradas:regras.saidas);
+  if(!tab||!tab.linhas.length)return{txt:'CFOP não cadastrado',cad:false};
+  var d=String(cfop).charAt(0),col=(d==='1'||d==='5')?0:1;
+  var row=null;
+  for(var i=0;i<tab.linhas.length;i++){var v=tab.linhas[i][col];if(v!==null&&String(v).replace(/\D/g,'')===String(cfop)){row=tab.linhas[i];break;}}
+  if(!row)return{txt:'CFOP não cadastrado',cad:false};
+  var idx=CF_COL_REGRA[secao][tipo];
+  if(idx===undefined)return{txt:'',cad:true}; /* IPI: sem coluna nas regras */
+  var x=row[idx];
+  return{txt:x===null||x===undefined?'':String(x),cad:true};
+}
+
+/* ── PDF Registro de Apuração de ICMS (Modelo P9): linhas de CFOP de Entradas e Saídas ── */
+function cfParsePdfP9(lines){
+  var joined=lines.join(' ');
+  var mesano='',m=joined.match(/M[eê]s[^\d]*(\d{2}\/\d{4})/);if(m)mesano=m[1];
+  var V=CURR_RE_SRC,re=new RegExp('^(\\d{4})\\s+'+V+'\\s+'+V+'\\s+'+V+'\\s+'+V+'\\s+'+V+'$');
+  var linhas=[],vistos={};
+  lines.forEach(function(l){
+    var mm=String(l).trim().match(re);if(!mm)return;
+    var cfop=parseInt(mm[1],10),d=mm[1].charAt(0);
+    var secao=(d==='1'||d==='2'||d==='3')?'E':(d==='5'||d==='6'||d==='7')?'S':null;
+    if(!secao||vistos[secao+cfop])return;vistos[secao+cfop]=1;
+    linhas.push({secao:secao,cfop:cfop,contabil:parseValorBR(mm[2]),base:parseValorBR(mm[3]),imposto:parseValorBR(mm[4]),isentas:parseValorBR(mm[5]),outras:parseValorBR(mm[6])});
+  });
+  return{cnpj:extrairCnpj(joined),mesano:mesano,linhas:linhas,p9:/APURA[CÇ][AÃ]O\s+DE\s+ICMS/i.test(joined)};
+}
+
+/* ── motor da conferência (sem DOM) ── */
+function cfConferir(o){
+  var filiais=o.filiais||[],regras=o.regras;
+  var filPorCnpj={},ufPorFil={};
+  filiais.forEach(function(f){filPorCnpj[normCnpj(f.cnpj)]=f;ufPorFil[String(f.fil)]=f.uf||'';});
+  var pdfFil={},pdfSemCadastro=[];
+  (o.pdfs||[]).forEach(function(p){
+    var f=filPorCnpj[normCnpj(p.cnpj)];
+    if(!f){pdfSemCadastro.push(p.cnpj||p.arquivo);return;}
+    var mp=pdfFil[String(f.fil)]={E:{},S:{}};
+    p.linhas.forEach(function(l){mp[l.secao][l.cfop]=l;});
+  });
+  var grupos={},ignoradas=0,filBase={};
+  ['E','S'].forEach(function(sec){
+    var b=o.bases&&o.bases[sec];if(!b)return;
+    b.linhas.forEach(function(r){
+      var d=String(r.cfop).charAt(0);
+      if(sec==='E'?!(d==='1'||d==='2'):!(d==='5'||d==='6')){ignoradas++;return;}
+      filBase[r.fil]=1;
+      var k=sec+'|'+r.tipo+'|'+r.fil+'|'+r.cfop,g=grupos[k];
+      if(!g)g=grupos[k]={secao:sec,tipo:r.tipo,fil:r.fil,cfop:r.cfop,desc:r.desc,contabil:0,fiscal:r.vf,origem:'Planilha',nlin:0};
+      g.contabil+=r.vc;g.nlin++;
+    });
+  });
+  /* CFOP do PDF que não está na extração → falta contabilizar */
+  Object.keys(pdfFil).forEach(function(fil){
+    ['E','S'].forEach(function(sec){
+      if(!(o.bases&&o.bases[sec]))return;
+      Object.keys(pdfFil[fil][sec]).forEach(function(cf){
+        var l=pdfFil[fil][sec][cf];
+        [['TOTAL',l.contabil],['ICMS',l.imposto]].forEach(function(t){
+          var k=sec+'|'+t[0]+'|'+fil+'|'+cf;
+          if(grupos[k])return;
+          if(t[0]==='ICMS'&&!(Math.abs(t[1])>CF_TOL))return;
+          if(t[0]==='TOTAL'&&!(Math.abs(t[1])>CF_TOL))return;
+          grupos[k]={secao:sec,tipo:t[0],fil:fil,cfop:parseInt(cf,10),desc:'',contabil:0,fiscal:t[1],origem:'Só no PDF',nlin:0};
+        });
+      });
+    });
+  });
+  var linhas=Object.keys(grupos).map(function(k){
+    var g=grupos[k],aplic=(g.tipo==='TOTAL'||g.tipo==='ICMS');
+    var temPdf=!!pdfFil[g.fil],pl=temPdf?pdfFil[g.fil][g.secao][g.cfop]:null;
+    var pdf=(aplic&&temPdf)?(pl?(g.tipo==='TOTAL'?pl.contabil:pl.imposto):0):null;
+    var contabil=cfR2(g.contabil),fiscal=cfR2(g.fiscal);
+    var dif=cfR2(contabil-fiscal),difPdf=pdf===null?null:cfR2(fiscal-pdf);
+    var rg=cfRegra(regras,g.secao,g.cfop,g.tipo);
+    var obs=[],status;
+    if(g.origem==='Só no PDF'){status='Falta na planilha';obs.push('CFOP está no PDF e não na extração: falta contabilizar');}
+    else if(pdf!==null&&!pl){status='Falta no PDF';obs.push('CFOP está na extração e não no PDF da filial');}
+    else if(Math.abs(dif)>CF_TOL||(difPdf!==null&&Math.abs(difPdf)>CF_TOL))status='Diferença';
+    else if(!rg.cad)status='Sem regra';
+    else if(aplic&&!temPdf)status='Não validada';
+    else status='OK';
+    if(g.origem!=='Só no PDF'&&Math.abs(dif)>CF_TOL)obs.push(dif>0?'Contabilidade a maior':'Falta contabilizar');
+    if(g.origem!=='Só no PDF'&&pl&&difPdf!==null&&Math.abs(difPdf)>CF_TOL)obs.push('Valor fiscal diferente do PDF');
+    if(!rg.cad)obs.push('CFOP não cadastrado nas regras');
+    if(aplic&&!temPdf)obs.push('Filial sem PDF: não validada');
+    return{secao:g.secao,secaoNome:CF_SECAO[g.secao],fil:g.fil,uf:ufPorFil[g.fil]||'',cfop:g.cfop,desc:g.desc,tipo:g.tipo,
+      contabil:contabil,fiscal:fiscal,dif:dif,pdf:pdf,difPdf:difPdf,regra:rg.txt,status:status,origem:g.origem,
+      temPdf:temPdf,noPdf:temPdf?!!pl:null,obs:obs.join('; '),aplic:aplic,nlin:g.nlin};
+  });
+  /* descrição para CFOP só no PDF: pega de outra linha do mesmo CFOP ou das regras */
+  linhas.forEach(function(l){
+    if(l.desc)return;
+    var o2=linhas.filter(function(x){return x.cfop===l.cfop&&x.desc;})[0];
+    if(o2){l.desc=o2.desc;return;}
+    var tab=regras&&(l.secao==='E'?regras.entradas:regras.saidas);
+    if(tab){var d=String(l.cfop).charAt(0),col=(d==='1'||d==='5')?0:1;
+      var r=tab.linhas.filter(function(x){return x[col]!==null&&String(x[col]).replace(/\D/g,'')===String(l.cfop);})[0];
+      if(r&&r[2])l.desc=String(r[2]).toUpperCase();}
+  });
+  linhas.sort(function(a,b){return(a.cfop-b.cfop)||((parseInt(a.fil,10)||0)-(parseInt(b.fil,10)||0))||(CF_TIPOS.indexOf(a.tipo)-CF_TIPOS.indexOf(b.tipo));});
+  var cont=function(s){return linhas.filter(function(l){return l.status===s;});};
+  var uniq=function(a){return a.filter(function(x,i){return a.indexOf(x)===i;});};
+  var naoValid=Object.keys(filBase).filter(function(f){return!pdfFil[f];}).sort(function(a,b){return a-b;});
+  var filSemCad=Object.keys(filBase).filter(function(f){return!(f in ufPorFil);});
+  return{linhas:linhas,
+    resumo:{
+      divergencias:cont('Diferença').length,
+      faltaPlanilha:cont('Falta na planilha').map(function(l){return l.secaoNome+' '+l.cfop+' '+l.tipo+' (fil '+l.fil+')';}),
+      faltaPdf:cont('Falta no PDF').map(function(l){return l.secaoNome+' '+l.cfop+' '+l.tipo+' (fil '+l.fil+')';}),
+      naoValidadas:naoValid,
+      semRegra:uniq(linhas.filter(function(l){return l.regra==='CFOP não cadastrado';}).map(function(l){return l.cfop;})).sort(function(a,b){return a-b;}),
+      ok:cont('OK').length,ignoradas:ignoradas,pdfSemCadastro:pdfSemCadastro,filSemCadastro:filSemCad
+    }};
+}
+
+/* ── Excel da conferência (ExcelJS; fórmulas com o resultado já calculado) ── */
+var CF_NUMFMT='#,##0.00;(#,##0.00);"-"';
+var _exceljsP=null;
+function carregarExcelJS(){
+  if(window.ExcelJS)return Promise.resolve(window.ExcelJS);
+  if(!_exceljsP)_exceljsP=new Promise(function(res,rej){
+    var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+    s.onload=function(){res(window.ExcelJS);};
+    s.onerror=function(){_exceljsP=null;rej(new Error('não consegui carregar o gerador de Excel (verifique a internet)'));};
+    document.head.appendChild(s);
+  });
+  return _exceljsP;
+}
+function cfMontarWorkbook(ExcelJS,ctx){
+  var res=ctx.res,G=ctx.sigla,wb=new ExcelJS.Workbook();
+  var SH_RE='Regras_'+G+'_Entradas',SH_RS='Regras_'+G+'_Saidas',SH_F='Filiais_'+G;
+  var HEAD={type:'pattern',pattern:'solid',fgColor:{argb:'FF000000'}},HFONT={color:{argb:'FF0AE18C'},bold:true};
+  var estiloCab=function(row){row.eachCell(function(c){c.fill=HEAD;c.font=HFONT;c.alignment={vertical:'middle'};});};
+  var conf=wb.addWorksheet('Conferência Fiscal',{views:[{state:'frozen',ySplit:12}]});
+  var CS="'Conferência Fiscal'!$C$3";
+  var IND=function(sheetExpr,col){return 'INDIRECT("\'"&'+sheetExpr+'&"\'!'+col+':'+col+'")';};
+  var shRE='"Regras_"&$C$3&"_Entradas"',shRS='"Regras_"&$C$3&"_Saidas"';
+
+  /* Base_Entradas / Base_Saidas: cópia da extração como colada (cabeçalho na linha 1) */
+  var baseNome={E:'Base_Entradas',S:'Base_Saidas'};
+  ['E','S'].forEach(function(sec){
+    var ws=wb.addWorksheet(baseNome[sec]);
+    var aoa=(ctx.bases[sec]&&ctx.bases[sec].aoa)||[['TIPO','CODFILIAL','CODREDUZIDO_PC','CONTA','NATUREZA','CFOP','DESCRICAO','VALORCONTABIL','VALORFISCAL','DIFERENCA']];
+    aoa.forEach(function(r,i){
+      var vals=[];for(var c=0;c<10;c++){var v=r[c];vals.push(v===undefined?null:v);}
+      if(i>0&&vals[1]!==null)vals[1]=String(vals[1]);
+      if(i>0&&vals[2]!==null)vals[2]=String(vals[2]);
+      ws.addRow(vals);
+    });
+    estiloCab(ws.getRow(1));
+    ws.columns.forEach(function(col,ci){col.width=[8,10,15,55,10,7,55,16,16,16][ci];});
+    ['H','I','J'].forEach(function(L){ws.getColumn(L).numFmt=CF_NUMFMT;});
+    ws.views=[{state:'frozen',ySplit:1}];
+  });
+
+  /* Apuracao_PDF */
+  var wp=wb.addWorksheet('Apuracao_PDF',{views:[{state:'frozen',ySplit:1}]});
+  wp.addRow(['CNPJ','Filial','Seção','CFOP','Contábil','Base','Imposto (creditado/debitado)','Isentas','Outras','Arquivo']);estiloCab(wp.getRow(1));
+  var filPorCnpj={};(ctx.filiais||[]).forEach(function(f){filPorCnpj[normCnpj(f.cnpj)]=String(f.fil);});
+  (ctx.pdfs||[]).forEach(function(p){
+    p.linhas.forEach(function(l){
+      var row=wp.addRow([cfFmtCnpj(p.cnpj),null,CF_SECAO[l.secao],l.cfop,l.contabil,l.base,l.imposto,l.isentas,l.outras,p.arquivo||'']);
+      var rn=row.number;
+      row.getCell(2).value={formula:'IFERROR(INDEX('+IND('"Filiais_"&'+CS,'A')+',MATCH($A'+rn+','+IND('"Filiais_"&'+CS,'B')+',0))&"","sem cadastro")',result:filPorCnpj[normCnpj(p.cnpj)]||'sem cadastro'};
+    });
+  });
+  [22,9,10,7,16,16,16,16,16,50].forEach(function(w,i){wp.getColumn(i+1).width=w;});
+  ['E','F','G','H','I'].forEach(function(L){wp.getColumn(L).numFmt=CF_NUMFMT;});
+
+  /* Regras_[GRUPO]_Entradas / _Saidas */
+  [[SH_RE,ctx.regras&&ctx.regras.entradas,['CFOP estadual','CFOP interestadual','Descrição','Regra (TOTAL)','Regra Despesa','ICMS','PIS e COFINS','Regra Despesa','Custo']],
+   [SH_RS,ctx.regras&&ctx.regras.saidas,['CFOP interno','CFOP fora','Descrição','Regra Fiscal (TOTAL)','ICMS','PIS e COFINS','Custo']]].forEach(function(t){
+    var ws=wb.addWorksheet(t[0],{views:[{state:'frozen',ySplit:1}]});
+    ws.addRow(t[2]);estiloCab(ws.getRow(1));
+    ((t[1]&&t[1].linhas)||[]).forEach(function(r){ws.addRow(r);});
+    t[2].forEach(function(_,i){ws.getColumn(i+1).width=i===2?50:14;});
+  });
+
+  /* Filiais_[GRUPO] */
+  var wf=wb.addWorksheet(SH_F,{views:[{state:'frozen',ySplit:1}]});
+  wf.addRow(['CODFILIAL','CNPJ','UF','Tem PDF?','Na extração?']);estiloCab(wf.getRow(1));
+  var temPdfFil={};res.linhas.forEach(function(l){if(l.temPdf)temPdfFil[l.fil]=1;});
+  (ctx.pdfs||[]).forEach(function(p){var f=filPorCnpj[normCnpj(p.cnpj)];if(f)temPdfFil[f]=1;});
+  var naBase={};['E','S'].forEach(function(s){(ctx.bases[s]&&ctx.bases[s].linhas||[]).forEach(function(l){naBase[l.fil]=1;});});
+  (ctx.filiais||[]).forEach(function(f){
+    var row=wf.addRow([String(f.fil),cfFmtCnpj(f.cnpj),f.uf||'',null,null]),rn=row.number;
+    row.getCell(4).value={formula:'IF(COUNTIF(Apuracao_PDF!$B:$B,$A'+rn+')>0,"Sim","Não")',result:temPdfFil[String(f.fil)]?'Sim':'Não'};
+    row.getCell(5).value={formula:'IF(COUNTIF(Base_Entradas!$B:$B,$A'+rn+')+COUNTIF(Base_Saidas!$B:$B,$A'+rn+')>0,"Sim","Não")',result:naBase[String(f.fil)]?'Sim':'Não'};
+  });
+  [11,22,6,10,13].forEach(function(w,i){wf.getColumn(i+1).width=w;});
+
+  /* Conferência Fiscal */
+  var R0=13,RN=Math.max(R0,R0+res.linhas.length-1),rngM='$M$'+R0+':$M$'+(RN+500),rngL='$L$'+R0+':$L$'+(RN+500);
+  conf.getCell('A1').value='Conferência Fiscal x Contábil por CFOP — '+(ctx.nomeEmp||G)+(ctx.mesano?' — '+ctx.mesano:'');
+  conf.getCell('A1').font={bold:true,size:14};
+  conf.getCell('A3').value='Grupo:';conf.getCell('A3').font={bold:true};
+  conf.getCell('C3').value=G;conf.getCell('C3').font={bold:true,color:{argb:'FF00682F'}};
+  conf.getCell('E3').value='(as fórmulas usam as abas Regras_'+G+'_Entradas, Regras_'+G+'_Saidas e Filiais_'+G+'; para outro grupo, troque aqui e cadastre as abas)';
+  conf.getCell('E3').font={italic:true,color:{argb:'FF888888'},size:9};
+  var rs=res.resumo;
+  var resumo=[
+    ['Divergências (Diferença)','COUNTIF('+rngM+',"Diferença")',rs.divergencias,''],
+    ['Faltam na planilha (estão no PDF)','COUNTIF('+rngM+',"Falta na planilha")',rs.faltaPlanilha.length,rs.faltaPlanilha.join(' · ')],
+    ['Faltam no PDF (estão na planilha)','COUNTIF('+rngM+',"Falta no PDF")',rs.faltaPdf.length,rs.faltaPdf.join(' · ')],
+    ['Filiais não validadas (sem PDF)','COUNTIFS('+IND('"Filiais_"&$C$3','D')+',"Não",'+IND('"Filiais_"&$C$3','E')+',"Sim")',rs.naoValidadas.length,rs.naoValidadas.length?'Filial '+rs.naoValidadas.join(', '):''],
+    ['CFOPs sem regra (linhas)','COUNTIF('+rngL+',"CFOP não cadastrado")',res.linhas.filter(function(l){return l.regra==='CFOP não cadastrado';}).length,rs.semRegra.join(', ')]
+  ];
+  resumo.forEach(function(r,i){
+    var rn=5+i;
+    conf.mergeCells('A'+rn+':E'+rn);conf.getCell('A'+rn).value=r[0];
+    conf.getCell('F'+rn).value={formula:r[1],result:r[2]};conf.getCell('F'+rn).font={bold:true};conf.getCell('F'+rn).alignment={horizontal:'center'};
+    conf.mergeCells('G'+rn+':Q'+rn);conf.getCell('G'+rn).value=r[3]?'Na geração: '+r[3]:'';conf.getCell('G'+rn).font={color:{argb:'FF5F5E5A'},size:9};
+  });
+  conf.getCell('A10').value='Diferença = Contábil (soma do grupo) − Fiscal. Positivo = contabilidade a maior; negativo = falta contabilizar. Dif. x PDF = Fiscal − PDF (TOTAL x Contábil do PDF; ICMS x Imposto creditado/debitado).';
+  conf.getCell('A10').font={italic:true,size:9,color:{argb:'FF5F5E5A'}};
+  var cab=['Seção','Filial','UF','CFOP','Descrição','Tipo','Contábil','Fiscal','Diferença','Valor PDF','Dif. Fiscal x PDF','Regra','Status','Origem','PDF da filial?','CFOP no PDF?','Observação'];
+  conf.getRow(12).values=cab;estiloCab(conf.getRow(12));
+  res.linhas.forEach(function(l,i){
+    var r=R0+i,B=baseNome[l.secao],row=conf.getRow(r);
+    var crit=B+'!$A:$A,$F'+r+','+B+'!$B:$B,$B'+r+','+B+'!$F:$F,$D'+r;
+    var d=String(l.cfop).charAt(0),colCfop=(d==='1'||d==='5')?'A':'B';
+    var colRegra={E:{TOTAL:'D',ICMS:'F',PIS:'G',COFINS:'G'},S:{TOTAL:'D',ICMS:'E',PIS:'F',COFINS:'F'}}[l.secao][l.tipo];
+    var shR=l.secao==='E'?shRE:shRS;
+    row.getCell(1).value=l.secaoNome;row.getCell(2).value=String(l.fil);row.getCell(3).value=l.uf;row.getCell(4).value=l.cfop;
+    row.getCell(5).value=l.desc;row.getCell(6).value=l.tipo;
+    row.getCell(7).value={formula:'SUMIFS('+B+'!$H:$H,'+crit+')',result:l.contabil};
+    row.getCell(8).value={formula:'IF($N'+r+'="Só no PDF",$J'+r+',_xlfn.MAXIFS('+B+'!$I:$I,'+crit+'))',result:l.fiscal};
+    row.getCell(9).value={formula:'G'+r+'-H'+r,result:l.dif};
+    row.getCell(10).value=l.aplic?{formula:'IF($O'+r+'="Sim",SUMIFS(Apuracao_PDF!$'+(l.tipo==='TOTAL'?'E':'G')+':$'+(l.tipo==='TOTAL'?'E':'G')+',Apuracao_PDF!$B:$B,$B'+r+',Apuracao_PDF!$C:$C,$A'+r+',Apuracao_PDF!$D:$D,$D'+r+'),"")',result:l.pdf===null?'':l.pdf}:'';
+    row.getCell(11).value={formula:'IF($J'+r+'="","",$H'+r+'-$J'+r+')',result:l.difPdf===null?'':l.difPdf};
+    row.getCell(12).value=colRegra?{formula:'IFERROR(INDEX('+IND(shR,colRegra)+',MATCH($D'+r+','+IND(shR,colCfop)+',0))&"","CFOP não cadastrado")',result:l.regra}:'';
+    row.getCell(13).value={formula:'IF($N'+r+'="Só no PDF","Falta na planilha",IF(AND($J'+r+'<>"",$P'+r+'="Não"),"Falta no PDF",IF(OR(ABS($I'+r+')>0.005,IF($K'+r+'="",0,ABS($K'+r+'))>0.005),"Diferença",IF($L'+r+'="CFOP não cadastrado","Sem regra",IF(AND(OR($F'+r+'="TOTAL",$F'+r+'="ICMS"),$O'+r+'="Não"),"Não validada","OK")))))',result:l.status};
+    row.getCell(14).value=l.origem;
+    row.getCell(15).value={formula:'IF(COUNTIF(Apuracao_PDF!$B:$B,$B'+r+')>0,"Sim","Não")',result:l.temPdf?'Sim':'Não'};
+    row.getCell(16).value={formula:'IF($O'+r+'="Sim",IF(COUNTIFS(Apuracao_PDF!$B:$B,$B'+r+',Apuracao_PDF!$C:$C,$A'+r+',Apuracao_PDF!$D:$D,$D'+r+')>0,"Sim","Não"),"")',result:l.temPdf?(l.noPdf?'Sim':'Não'):''};
+    row.getCell(17).value=l.obs;
+  });
+  [9,7,5,7,44,8,15,15,14,15,15,16,16,11,8,8,60].forEach(function(w,i){conf.getColumn(i+1).width=w;});
+  ['G','H','I','J','K'].forEach(function(L){for(var r=R0;r<=RN;r++)conf.getCell(L+r).numFmt=CF_NUMFMT;});
+  conf.autoFilter={from:{row:12,column:1},to:{row:12,column:17}};
+  var cor=function(txt,bg,fg){return{type:'containsText',operator:'containsText',text:txt,style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:bg}},font:{color:{argb:fg}}}};};
+  conf.addConditionalFormatting({ref:'M'+R0+':M'+(RN+500),rules:[
+    {type:'cellIs',operator:'equal',formulae:['"OK"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFC9F7E2'}},font:{color:{argb:'FF00682F'}}}},
+    {type:'cellIs',operator:'equal',formulae:['"Diferença"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFE5E5'}},font:{color:{argb:'FFA32D2D'}}}},
+    {type:'cellIs',operator:'equal',formulae:['"Falta na planilha"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFE5E5'}},font:{color:{argb:'FFA32D2D'}}}},
+    {type:'cellIs',operator:'equal',formulae:['"Falta no PDF"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFE5E5'}},font:{color:{argb:'FFA32D2D'}}}},
+    {type:'cellIs',operator:'equal',formulae:['"Sem regra"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFFFF1D6'}},font:{color:{argb:'FF854F0B'}}}},
+    {type:'cellIs',operator:'equal',formulae:['"Não validada"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:'FFE6F1FB'}},font:{color:{argb:'FF185FA5'}}}}
+  ]});
+  wb.calcProperties={fullCalcOnLoad:true};
+  return wb;
+}
+
+/* ── tela ── */
+function paneConferencia(){
+  return '<div class="step-label">1 — Empresa e regras de CFOP</div><div class="divider"></div>'+
+  '<div class="card"><div class="grid2"><div class="field"><label for="cf-emp">Empresa (grupo)</label><select id="cf-emp" onchange="cfSetEmpresa(this.value)"></select></div>'+
+  '<div id="cf-info" style="font-size:12px;line-height:1.6;padding-top:4px"></div></div></div>'+
+  '<div class="step-label">2 — Extração do sistema e PDFs da apuração de ICMS</div><div class="divider"></div>'+
+  '<div class="card">'+
+    '<div class="drop" id="drop-cf" onclick="document.getElementById(\'cf-in\').click()">'+
+      '<i class="ti ti-scale" style="font-size:32px;color:#0AE18C;display:block;margin-bottom:6px"></i>'+
+      '<div class="drop-label">Clique ou arraste as planilhas de <strong>Entradas e Saídas</strong> (extração do sistema) e os <strong>PDFs da Apuração de ICMS</strong> (um por filial). A planilha de <strong>regras de CFOP</strong> também pode vir aqui.</div>'+
+      '<div class="drop-name" id="drop-name-cf"></div>'+
+    '</div>'+
+    '<input type="file" id="cf-in" accept=".xlsx,.xls,.pdf" multiple style="display:none">'+
+    '<div id="cf-arqs" style="margin-top:8px"></div>'+
+  '</div>'+
+  '<div class="step-label">3 — Conferência Fiscal</div><div class="divider"></div>'+
+  '<div id="cf-res"><div class="card" style="font-size:12px;color:#888;font-style:italic">Carregue a extração (Entradas e/ou Saídas) e os PDFs para ver a conferência.</div></div>'+
+  '<button class="btn btn-primary btn-full" id="btn-cf" disabled onclick="cfBaixarExcel()" style="margin-top:.25rem"><i class="ti ti-download"></i> Baixar Excel da conferência</button>'+
+  '<div class="status-msg" id="cf-st"></div>';
+}
+function setupDropCF(){
+  var drop=document.getElementById('drop-cf'),inp=document.getElementById('cf-in');
+  if(!drop||!inp||drop.getAttribute('data-ok'))return;
+  drop.setAttribute('data-ok','1');
+  ['dragenter','dragover'].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.add('over');});});
+  drop.addEventListener('dragleave',function(e){e.preventDefault();drop.classList.remove('over');});
+  drop.addEventListener('drop',function(e){e.preventDefault();drop.classList.remove('over');var fs=e.dataTransfer&&e.dataTransfer.files;if(fs&&fs.length)cfCarregar(fs);});
+  inp.addEventListener('change',function(){if(inp.files&&inp.files.length)cfCarregar(inp.files);inp.value='';});
+}
+function cfRefreshEmp(){
+  var sel=document.getElementById('cf-emp');if(!sel)return;
+  var keys=Object.keys(db.empresas).sort(function(a,b){return String(db.empresas[a].nome).localeCompare(String(db.empresas[b].nome));});
+  if(CF.empresa&&!db.empresas[CF.empresa])CF.empresa='';
+  sel.innerHTML='<option value="">— selecione —</option>'+keys.map(function(k){return'<option value="'+esc(k)+'"'+(k===CF.empresa?' selected':'')+'>'+esc(db.empresas[k].nome)+'</option>';}).join('');
+  cfRender();
+}
+function cfSetEmpresa(k){CF.empresa=k;cfRender();}
+function cfRegrasAtuais(){
+  var e=CF.empresa&&db.empresas[CF.empresa];
+  return CF.regrasTmp||(e&&e.mapeamento&&e.mapeamento._regras_cfop)||null;
+}
+function pdfLinhasArquivo(file){
+  return new Promise(function(resolve,reject){
+    var reader=new FileReader();
+    reader.onload=function(ev){
+      pdfjsLib.getDocument({data:new Uint8Array(ev.target.result)}).promise.then(function(pdf){
+        var arr=[];for(var i=1;i<=pdf.numPages;i++)arr.push(pdf.getPage(i));
+        return Promise.all(arr).then(function(pl){return Promise.all(pl.map(function(p){return p.getTextContent();}));});
+      }).then(function(cs){var lines=[];cs.forEach(function(c){lines=lines.concat(linesFromContent(c));});resolve(lines);}).catch(reject);
+    };
+    reader.onerror=function(){reject(new Error('não consegui abrir o arquivo'));};
+    reader.readAsArrayBuffer(file);
+  });
+}
+function cfCarregar(fileList){
+  var files=Array.prototype.slice.call(fileList);
+  var dn=document.getElementById('drop-name-cf');dn.style.display='block';dn.textContent='Lendo '+files.length+' arquivo(s)...';
+  var avisos=[],regrasLidas=null;
+  Promise.all(files.map(function(f){
+    if(/\.pdf$/i.test(f.name)){
+      return pdfLinhasArquivo(f).then(function(lines){
+        var p=cfParsePdfP9(lines);p.arquivo=f.name;
+        if(!p.linhas.length){avisos.push(f.name+': não achei as linhas de CFOP da apuração de ICMS (Modelo P9).');return;}
+        var mt=matchEmpresaByCnpj(p.cnpj);
+        if(mt&&!CF.empresa)CF.empresa=mt.key;
+        if(!mt)avisos.push(f.name+': CNPJ '+(p.cnpj||'?')+' não está cadastrado em nenhuma empresa.');
+        CF.pdfs=CF.pdfs.filter(function(x){return normCnpj(x.cnpj)!==normCnpj(p.cnpj);});
+        CF.pdfs.push(p);
+      }).catch(function(err){avisos.push(f.name+': '+(err.message||err));});
+    }
+    if(/\.xlsx?$/i.test(f.name)){
+      return f.arrayBuffer().then(function(buf){
+        var wb=XLSX.read(new Uint8Array(buf),{type:'array'});
+        var rg=cfLerRegras(wb);
+        if(rg){rg.arquivo=f.name;regrasLidas=rg;return;}
+        var achou=false;
+        wb.SheetNames.forEach(function(n){
+          if(achou)return;
+          var aoa=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null,raw:true});
+          var b=cfLerBase(aoa,f.name+' '+n);
+          if(b){b.arquivo=f.name;CF.bases[b.secao]=b;achou=true;}
+        });
+        if(!achou)avisos.push(f.name+': não reconheci (esperava a extração com TIPO, CODFILIAL, CFOP, VALORCONTABIL... ou a planilha de regras com abas Entradas e Saídas).');
+      }).catch(function(err){avisos.push(f.name+': '+(err.message||err));});
+    }
+    avisos.push(f.name+': formato não aceito (use .xlsx ou .pdf).');
+    return Promise.resolve();
+  })).then(function(){
+    return regrasLidas?cfGuardarRegras(regrasLidas,avisos):null;
+  }).then(function(){
+    dn.textContent='Arquivos carregados.';
+    document.getElementById('drop-cf').classList.add('done');
+    CF.avisos=avisos;
+    cfRefreshEmp();
+  });
+}
+function cfGuardarRegras(rg,avisos){
+  var e=CF.empresa&&db.empresas[CF.empresa];
+  rg.em=new Date().toISOString();
+  if(!e||!ME.canEdit){
+    CF.regrasTmp=rg;
+    avisos.push(!e?'Regras lidas, mas escolha a empresa para salvá-las no cadastro (por enquanto valem só nesta conferência).':'Regras lidas só para esta conferência (seu usuário não pode salvar no cadastro).');
+    return Promise.resolve();
+  }
+  var antes=db.empresas[CF.empresa];
+  var novo=JSON.parse(JSON.stringify(antes));delete novo.historico;delete novo.alterado;
+  novo.mapeamento=novo.mapeamento||{};
+  rg.grupo=(antes.mapeamento&&antes.mapeamento._regras_cfop&&antes.mapeamento._regras_cfop.grupo)||cfSigla(antes);
+  novo.mapeamento._regras_cfop=rg;
+  return persistEmpresa(CF.empresa,comRegistro(antes,novo,'alterou')).then(function(){CF.regrasTmp=null;})
+    .catch(function(err){CF.regrasTmp=rg;avisos.push('Não salvei as regras no cadastro: '+msgErroBase(err)+' (valem só nesta conferência).');});
+}
+function cfLimpar(q){
+  if(q==='E'||q==='S')CF.bases[q]=null;
+  else if(q==='pdfs')CF.pdfs=[];
+  else{var i=parseInt(q,10);if(!isNaN(i))CF.pdfs.splice(i,1);}
+  cfRender();
+}
+function cfCtx(){
+  var e=CF.empresa&&db.empresas[CF.empresa];
+  var filiais=e?getFiliais(e).map(function(f){return{fil:String(f.fil),cnpj:f.cnpj,uf:f.uf||''};}):[];
+  var regras=cfRegrasAtuais();
+  var mesano=(CF.pdfs.filter(function(p){return p.mesano;})[0]||{}).mesano||'';
+  return{e:e,filiais:filiais,regras:regras,mesano:mesano,sigla:e?cfSigla(e):'GRUPO',nomeEmp:e?e.nome:'',bases:CF.bases,pdfs:CF.pdfs};
+}
+function cfRender(){
+  var info=document.getElementById('cf-info'),arqs=document.getElementById('cf-arqs'),out=document.getElementById('cf-res'),btn=document.getElementById('btn-cf');
+  if(!info)return;
+  var c=cfCtx();
+  if(!c.e)info.innerHTML='<span style="color:#888">Escolha a empresa (ou solte um PDF: ela é identificada pelo CNPJ).</span>';
+  else{
+    var rg=c.regras;
+    info.innerHTML='<div><strong>Grupo:</strong> '+esc(c.sigla)+' · <strong>Filiais:</strong> '+c.filiais.map(function(f){return esc(f.fil)+(f.uf?' '+esc(f.uf):'');}).join(', ')+'</div>'+
+      (rg?'<div><i class="ti ti-check" style="color:#00BF63"></i> Regras '+(CF.regrasTmp?'<em>(só nesta conferência)</em>':'salvas')+': '+rg.entradas.linhas.length+' CFOPs de entrada e '+rg.saidas.linhas.length+' de saída'+(rg.arquivo?' <span style="color:#888">('+esc(rg.arquivo)+')</span>':'')+'</div>'
+        :'<div style="color:#854F0B"><i class="ti ti-alert-triangle"></i> Sem regras de CFOP: solte a planilha de regras (abas Entradas e Saídas) na área abaixo.</div>');
+  }
+  var item=function(ic,txt,q){return'<div style="display:flex;align-items:center;gap:6px;font-size:12px;padding:2px 0"><i class="ti '+ic+'" style="color:#0AE18C"></i><span style="flex:1">'+txt+'</span><button class="btn btn-secondary btn-sm" onclick="cfLimpar(\''+q+'\')" title="Remover"><i class="ti ti-x"></i></button></div>';};
+  var h='';
+  ['E','S'].forEach(function(s){var b=CF.bases[s];if(b)h+=item('ti-file-spreadsheet','<strong>Base '+CF_SECAO[s]+':</strong> '+esc(b.arquivo)+' — '+b.linhas.length+' linhas',s);});
+  CF.pdfs.forEach(function(p,i){
+    var f=c.filiais.filter(function(x){return normCnpj(x.cnpj)===normCnpj(p.cnpj);})[0];
+    h+=item('ti-file-type-pdf','<strong>PDF '+(f?'filial '+esc(f.fil)+(f.uf?' '+esc(f.uf):''):'<span style="color:#A32D2D">CNPJ fora do cadastro</span>')+':</strong> '+esc(p.arquivo)+' — '+esc(p.mesano)+' — '+p.linhas.length+' CFOPs',String(i));
+  });
+  arqs.innerHTML=((CF.avisos&&CF.avisos.length)?'<div class="alert alert-warn"><i class="ti ti-alert-triangle"></i><span>'+CF.avisos.map(esc).join('<br>')+'</span></div>':'')+h;
+  if(!c.e||!(CF.bases.E||CF.bases.S)){CF.res=null;btn.disabled=true;
+    out.innerHTML='<div class="card" style="font-size:12px;color:#888;font-style:italic">'+(!c.e?'Escolha a empresa.':'Carregue a extração (Entradas e/ou Saídas) e os PDFs para ver a conferência.')+'</div>';return;}
+  var res=CF.res=cfConferir({bases:CF.bases,pdfs:CF.pdfs,filiais:c.filiais,regras:c.regras});
+  btn.disabled=false;
+  var rs=res.resumo;
+  var chip=function(n,lbl,cls,det){return'<div class="cf-chip '+cls+'"><div class="cf-n">'+n+'</div><div class="cf-l">'+lbl+'</div>'+(det?'<div class="cf-d">'+esc(det)+'</div>':'')+'</div>';};
+  var html='<div class="card"><div class="cf-chips">'+
+    chip(rs.divergencias,'Divergências',rs.divergencias?'bad':'good','')+
+    chip(rs.faltaPlanilha.length,'Faltam na planilha',rs.faltaPlanilha.length?'bad':'good',rs.faltaPlanilha.join(' · '))+
+    chip(rs.faltaPdf.length,'Faltam no PDF',rs.faltaPdf.length?'bad':'good',rs.faltaPdf.join(' · '))+
+    chip(rs.naoValidadas.length,'Filiais não validadas',rs.naoValidadas.length?'info':'good',rs.naoValidadas.length?'Filial '+rs.naoValidadas.join(', ')+' (sem PDF)':'')+
+    chip(rs.semRegra.length,'CFOPs sem regra',rs.semRegra.length?'warn':'good',rs.semRegra.join(', '))+
+  '</div>'+
+  (rs.filSemCadastro.length?'<div class="alert alert-warn" style="margin-top:8px"><i class="ti ti-alert-triangle"></i><span>CODFILIAL na extração sem cadastro na empresa: '+esc(rs.filSemCadastro.join(', '))+'. Cadastre em Empresas (código FIL, CNPJ e UF).</span></div>':'')+
+  (rs.ignoradas?'<div style="font-size:11px;color:#888;margin-top:6px">'+rs.ignoradas+' linha(s) ignorada(s): CFOP fora da seção (Entradas só 1xxx/2xxx; Saídas só 5xxx/6xxx).</div>':'')+
+  '<label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:10px"><input type="checkbox" '+(CF.soDiv?'checked':'')+' onchange="CF.soDiv=this.checked;cfRender()"> Mostrar só o que precisa de atenção</label></div>';
+  var fm=function(v){return v===null||v===''?'':(Math.abs(v)<CF_TOL?'-':(v<0?'('+_fmtBR(-v)+')':_fmtBR(v)));};
+  var cls={'OK':'cf-ok','Diferença':'cf-bad','Falta na planilha':'cf-bad','Falta no PDF':'cf-bad','Sem regra':'cf-warn','Não validada':'cf-info'};
+  var ls=res.linhas.filter(function(l){return!CF.soDiv||l.status!=='OK';});
+  html+='<div class="preview-wrap card" style="padding:.5rem"><table class="preview-table cf-tab"><tr>'+
+    ['Seção','Fil','CFOP','Descrição','Tipo','Contábil','Fiscal','Diferença','PDF','Dif. x PDF','Regra','Status','Observação'].map(function(x){return'<th>'+x+'</th>';}).join('')+'</tr>'+
+    ls.map(function(l){return'<tr><td>'+l.secaoNome+'</td><td>'+esc(l.fil)+(l.uf?' '+esc(l.uf):'')+'</td><td>'+l.cfop+'</td><td title="'+esc(l.desc)+'">'+esc(String(l.desc).slice(0,32))+'</td><td>'+l.tipo+'</td>'+
+      '<td class="n">'+fm(l.contabil)+'</td><td class="n">'+fm(l.fiscal)+'</td><td class="n">'+fm(l.dif)+'</td><td class="n">'+fm(l.pdf)+'</td><td class="n">'+fm(l.difPdf)+'</td>'+
+      '<td>'+esc(l.regra)+'</td><td><span class="cf-st '+cls[l.status]+'">'+l.status+'</span></td><td style="font-family:inherit">'+esc(l.obs)+'</td></tr>';}).join('')+
+    (ls.length?'':'<tr><td colspan="13" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+'</table></div>';
+  out.innerHTML=html;
+}
+function cfBaixarExcel(){
+  var st=document.getElementById('cf-st'),c=cfCtx();
+  if(!CF.res||!c.e)return;
+  st.textContent='Gerando Excel…';st.className='status-msg';
+  carregarExcelJS().then(function(ExcelJS){
+    var wb=cfMontarWorkbook(ExcelJS,{res:CF.res,sigla:c.sigla,nomeEmp:c.nomeEmp,mesano:c.mesano,bases:c.bases,pdfs:c.pdfs,filiais:c.filiais,regras:c.regras});
+    return wb.xlsx.writeBuffer();
+  }).then(function(buf){
+    var nome='CONFERENCIA_FISCAL_'+c.sigla+(c.mesano?'_'+c.mesano.replace('/','_'):'')+'.xlsx';
+    return saveFile(nome,new Uint8Array(buf)).then(function(){st.textContent='Excel gerado: '+nome;st.className='status-msg ok';});
+  }).catch(function(err){st.textContent='Não consegui gerar o Excel: '+(err.message||err);st.className='status-msg err';});
 }
 
 boot();
