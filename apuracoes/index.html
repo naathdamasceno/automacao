@@ -1872,13 +1872,23 @@ function blocoMemoriaPC(a,e){
       '<div style="font-size:11px;margin-top:4px">Normal: no Winthor esses valores já entram pelo sistema. Se houver diferença, informe nas colunas L (PIS) e M (COFINS) da planilha.</div></details>';
   return html;
 }
+/* Modelo "Resumo Apuração PIS & COFINS" (Domínio): título + "Consolidação dos Débitos" + coluna "Débito PIS" */
+function ehResumoPC(wb){
+  return wb.SheetNames.some(function(n){
+    if(/aliquota\s*zero/i.test(n))return false;
+    var rows=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null}).slice(0,40);
+    var txt=rows.map(function(r){return(r||[]).map(function(c){return normHeader(c);}).join(' | ');}).join(' || ');
+    return /RESUMO APURACAO PIS/.test(txt)&&/CONSOLIDACAO DOS DEBITOS/.test(txt)&&/DEBITO PIS/.test(txt);
+  });
+}
 function readOneXlsxPC(file){
   return new Promise(function(resolve){
     var reader=new FileReader();
     reader.onload=function(ev){
       try{
         var wb=XLSX.read(new Uint8Array(ev.target.result),{type:'array'});
-        var mem=lerMemoriaPC(wb);
+        /* Planilha Resumo (Domínio) às vezes vem com a aba chamada "Apuração": decide pelo conteúdo */
+        var mem=ehResumoPC(wb)?null:lerMemoriaPC(wb);
         if(mem){
           var mt=matchEmpresaByCnpj(mem.cnpj);
           resolve({nome:file.name,mesano:mem.mesano,cnpj:mem.cnpj,lancamentos:[],memoria:mem.linhas,memoriaOrdem:mem.ordem,empresaKey:mt?mt.key:null,filial:mt?mt.fil:null});
