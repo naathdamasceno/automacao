@@ -1039,7 +1039,7 @@ function setManual(id,key,val){
   a.manuais=a.manuais||{};
   var v=parseValorManual(val);
   if(isNaN(v)||v===0)delete a.manuais[key];else a.manuais[key]=v;
-  renderPreviewAll();
+  setTimeout(renderPreviewAll,0); /* fora do blur do campo: evita erro ao clicar direto no botão ⇄ */
 }
 /* Lançamentos lidos do PDF + os digitados manualmente para este arquivo */
 function lancsComManuais(a,e){
@@ -1052,9 +1052,23 @@ function lancsComManuais(a,e){
   var ativos={};tiposManuais(e).forEach(function(t){ativos[t.key]=true;});
   Object.keys(a.manuais).forEach(function(k){
     var v=a.manuais[k];if(!ativos[k]||isNaN(v)||!v)return;
-    out.push({tipo:k,valor:Math.abs(v),inverter:v<0,dDisp:dd+'/'+ms+'/'+yy,dFmt:String(yy)+ms+dd,mesano:a.mesano,ex:{mesano:a.mesano},manual:true});
+    out.push({tipo:k,valor:Math.abs(v),inverter:(v<0)!==viraManualICMS(e,k),dDisp:dd+'/'+ms+'/'+yy,dFmt:String(yy)+ms+dd,mesano:a.mesano,ex:{mesano:a.mesano},manual:true});
   });
   return out;
+}
+/* Botão ⇄ dos lançamentos manuais de ICMS: troca Débito e Crédito da regra e fica gravado na empresa
+   (mapeamento._inverter_icms). Valor negativo continua invertendo só naquele mês. */
+function viraManualICMS(e,key){return!!(((e&&e.mapeamento)||{})._inverter_icms||{})[key];}
+function inverterRegraICMS(k,key){
+  var e=db.empresas[k];if(!e)return;
+  var mapa=JSON.parse(JSON.stringify(e.mapeamento||{}));
+  var iv=mapa._inverter_icms=mapa._inverter_icms||{};
+  if(iv[key])delete iv[key];else iv[key]=true;
+  e.mapeamento=mapa;renderPreviewAll();
+  if(ME.canEdit){
+    var copia=JSON.parse(JSON.stringify(e));
+    persistEmpresa(k,comRegistro(e,copia,'alterou')).catch(function(err){alert('Não consegui gravar na empresa: '+msgErroBase(err));});
+  }
 }
 /* Resumo do que foi lido do livro: itens sem regra cadastrada e saldo do período */
 function blocoLivro(a,e){
@@ -1081,16 +1095,19 @@ function blocoManuais(a,e){
       var v=a.manuais[t.key];
       var falta=!t.deb||!t.cred;
       var lidos=autoPorTipo[t.key];
+      var man=viraManualICMS(e,t.key),inv=((v||0)<0)!==man;
+      var dEf=inv?t.cred:t.deb,cEf=inv?t.deb:t.cred;
       return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">'+
         '<div style="flex:1;min-width:180px;font-size:12px">'+esc(t.label)+
-          '<div class="tipo-contas">D: '+esc(t.deb||'—')+' / C: '+esc(t.cred||'—')+(falta?' <span style="color:#A32D2D">(conta em branco)</span>':'')+
+          '<div class="tipo-contas">D: '+esc(dEf||'—')+' / C: '+esc(cEf||'—')+(inv?' <span style="color:#B26A00">(invertido)</span>':'')+(falta?' <span style="color:#A32D2D">(conta em branco)</span>':'')+
           (lidos?' <span style="color:#00682F;font-weight:500">· lido do PDF: '+fmtValorBR(lidos)+' (já incluído; só digite se houver valor a mais)</span>':'')+'</div></div>'+
         '<input type="text" inputmode="decimal" placeholder="0,00" value="'+(v?fmtValorBR(v):'')+'" '+
           'onchange="setManual(\''+a.id+'\',\''+esc(t.key)+'\',this.value)" '+
           'style="width:140px;height:32px;padding:0 10px;border:0.5px solid #D3D1C7;border-radius:8px;font-size:13px;text-align:right">'+
+        '<button type="button" class="btn btn-secondary btn-sm" title="Trocar Débito e Crédito desta regra (fica gravado na empresa)" aria-label="Inverter contas de '+esc(t.label)+'" onclick="inverterRegraICMS(\''+esc(a.empresaKey)+'\',\''+esc(t.key)+'\')" style="height:32px'+(man?';background:#FFF1D6;border-color:#EF9F27':'')+'"><i class="ti ti-arrows-exchange"></i></button>'+
       '</div>';
     }).join('')+
-    '<div style="font-size:10px;color:#888">Deixe em branco ou 0 para não lançar. Valor negativo inverte Débito e Crédito.</div>'+
+    '<div style="font-size:10px;color:#888">Deixe em branco ou 0 para não lançar. Valor negativo inverte Débito e Crédito só neste mês; o botão <i class="ti ti-arrows-exchange"></i> troca D/C da regra e fica gravado na empresa.</div>'+
   '</div>';
 }
 
