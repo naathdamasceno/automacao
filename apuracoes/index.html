@@ -789,6 +789,8 @@ function readOnePdf(file){
         Promise.all(arr).then(function(pl){return Promise.all(pl.map(function(p){return p.getTextContent();}));})
         .then(function(cs){
           var lines=[];cs.forEach(function(c){lines=lines.concat(linesFromContent(c));});
+          var g=parseGuia(lines);
+          if(g){g.guia=true;g.nome=file.name;resolve(g);return;}
           var parsed=parsePdfLines(lines);
           var match=matchEmpresaByCnpj(parsed.cnpj);
           resolve({nome:file.name,mesano:parsed.mesano,cnpj:parsed.cnpj,lancamentos:parsed.lancamentos,itens:parsed.itens,resumo:parsed.resumo,empresaKey:match?match.key:null,filial:match?match.fil:null});
@@ -804,11 +806,66 @@ function loadPdfs(fileList){
   if(!files.length)return;
   var dn=document.getElementById('drop-name');dn.style.display='block';dn.textContent='Lendo '+files.length+' PDF(s)...';
   Promise.all(files.map(readOnePdf)).then(function(results){
-    results.forEach(function(r){r.id='a'+Date.now()+Math.random().toString(36).slice(2,7);arquivos.push(r);});
+    var guias=results.filter(function(r){return r.guia;});
+    results.forEach(function(r){if(r.guia)return;r.id='a'+Date.now()+Math.random().toString(36).slice(2,7);arquivos.push(r);});
+    guias.forEach(aplicarGuia);
     document.getElementById('drop').classList.add('done');
-    dn.textContent=arquivos.length+' PDF(s) carregado(s)';
+    dn.textContent=arquivos.length+' item(ns) carregado(s)'+(guias.length?' · '+guias.length+' guia(s) lida(s)':'');
     renderPreviewAll();
   });
+}
+
+/* ═══════ GUIAS (DARE) de PROTEGE e ICMS ST ═══════
+   Solta a guia junto com os livros: o valor vai para a provisão (PROTEGE ou ICMS ST) da filial certa.
+   Filial pelo CNPJ da guia (DARE TO); sem CNPJ (DARE 5.1 GO), pelo estado da guia + nome da empresa. */
+var UF_NOMES={ACRE:'AC',ALAGOAS:'AL',AMAPA:'AP',AMAZONAS:'AM',BAHIA:'BA',CEARA:'CE','DISTRITO FEDERAL':'DF','ESPIRITO SANTO':'ES',GOIAS:'GO',MARANHAO:'MA','MATO GROSSO DO SUL':'MS','MATO GROSSO':'MT','MINAS GERAIS':'MG',PARA:'PA',PARAIBA:'PB',PARANA:'PR',PERNAMBUCO:'PE',PIAUI:'PI','RIO DE JANEIRO':'RJ','RIO GRANDE DO NORTE':'RN','RIO GRANDE DO SUL':'RS',RONDONIA:'RO',RORAIMA:'RR','SANTA CATARINA':'SC','SAO PAULO':'SP',SERGIPE:'SE',TOCANTINS:'TO'};
+function parseGuia(lines){
+  var t=lines.join(' \n ');
+  var n=t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toUpperCase();
+  if(!/DOCUMENTO DE ARRECADACAO|\bDARE\b|\bGNRE\b/.test(n))return null;
+  if(/REGISTRO DE APURACAO|APURACAO DO ICMS|APURACAO DE ICMS/.test(n))return null;
+  var tipo=/PROTEGE/.test(n)?'protege':(/SUBSTITUI|ICMS[\s-]*ST\b/.test(n)?'st':'');
+  var valor=NaN,m=n.match(/(?:VALOR TOTAL|TOTAL A RECOLHER)[\s\S]*?(\d{1,3}(?:\.\d{3})*,\d{2})/);if(m)valor=parseValorBR(m[1]);
+  var mesano='';m=n.match(/REFERENCIA[\s\S]*?(?:^|[^\d\/])(\d{2}\/\d{4})(?!\d)/);if(m)mesano=m[1];
+  var uf='';m=n.match(/ESTADO D[EOA]S?\s+([A-Z ]+?)(?:\s{2,}|\s*\n| SECRETARIA| -|$)/);
+  if(m){var nm=m[1].trim();Object.keys(UF_NOMES).some(function(k){if(nm.indexOf(k)===0){uf=UF_NOMES[k];return true;}return false;});}
+  var razao='';m=n.match(/(?:RAZAO SOCIAL|CONTRIBUINTE)[^\n]*\n\s*([^\n]+)/);if(m)razao=m[1].replace(/INSCRICAO.*$/,'').trim();
+  return{tipo:tipo,valor:valor,mesano:mesano,cnpj:extrairCnpj(t),uf:uf,razao:razao};
+}
+function regraDaGuia(e,tipo){
+  return tiposManuais(e).filter(function(t){
+    var l=normHeader(t.label);
+    return tipo==='protege'?/PROTEGE/.test(l):(/ICMS ST\b|SUBST/.test(l)&&!/DIFAL/.test(l));
+  })[0]||null;
+}
+function aplicarGuia(g){
+  var erro=function(msg){arquivos.push({id:'a'+Date.now()+Math.random().toString(36).slice(2,7),nome:g.nome,erro:msg});};
+  if(!g.tipo)return erro('é uma guia, mas não reconheci se é de PROTEGE ou ICMS ST.');
+  if(isNaN(g.valor)||!g.mesano)return erro('guia sem '+(isNaN(g.valor)?'valor total':'período de referência')+' legível.');
+  var alvo=matchEmpresaByCnpj(g.cnpj);
+  if(!alvo&&g.uf){
+    var cands=[];
+    Object.keys(db.empresas).forEach(function(k){
+      var e=db.empresas[k],w=normHeader(e.nome).split(' ')[0];
+      if(g.razao&&w&&normHeader(g.razao).split(' ').indexOf(w)<0)return;
+      getFiliais(e).forEach(function(f){if(f.uf===g.uf)cands.push({key:k,fil:f.fil});});
+    });
+    if(cands.length>1){var carregadas=cands.filter(function(c){return arquivos.some(function(a){return a.empresaKey===c.key&&String(a.filial)===String(c.fil);});});if(carregadas.length===1)cands=carregadas;}
+    if(cands.length===1)alvo=cands[0];
+  }
+  if(!alvo)return erro('não achei a empresa/filial da guia ('+(g.cnpj?'CNPJ '+g.cnpj:'sem CNPJ, UF '+(g.uf||'?'))+'). Cadastre a UF da filial em Empresas ou digite o valor.');
+  var e=db.empresas[alvo.key],t=regraDaGuia(e,g.tipo);
+  if(!t)return erro('a empresa '+e.nome+' não tem regra manual de '+(g.tipo==='protege'?'PROTEGE':'ICMS ST')+' ativa.');
+  var a=arquivos.filter(function(x){return!x.erro&&x.empresaKey===alvo.key&&String(x.filial)===String(alvo.fil)&&x.mesano===g.mesano;})[0];
+  if(!a){
+    var f=getFiliais(e).filter(function(x){return String(x.fil)===String(alvo.fil);})[0]||{};
+    a={id:'a'+Date.now()+Math.random().toString(36).slice(2,7),nome:'Guias '+(f.uf?f.uf+' ':'')+'(sem livro)',mesano:g.mesano,cnpj:f.cnpj||'',lancamentos:[],empresaKey:alvo.key,filial:alvo.fil,manualOnly:true,manuais:{}};
+    arquivos.push(a);
+  }
+  a.manuais=a.manuais||{};a.guias=a.guias||{};
+  a.guias[g.nome]={key:t.key,valor:g.valor};
+  var soma=0;Object.keys(a.guias).forEach(function(nm){if(a.guias[nm].key===t.key)soma+=a.guias[nm].valor;});
+  a.manuais[t.key]=Math.round(soma*100)/100;
 }
 
 function parseValorBR(s){
@@ -1095,12 +1152,14 @@ function blocoManuais(a,e){
       var v=a.manuais[t.key];
       var falta=!t.deb||!t.cred;
       var lidos=autoPorTipo[t.key];
+      var dasGuias=Object.keys(a.guias||{}).filter(function(nm){return a.guias[nm].key===t.key;});
       var man=viraManualICMS(e,t.key),inv=((v||0)<0)!==man;
       var dEf=inv?t.cred:t.deb,cEf=inv?t.deb:t.cred;
       return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">'+
         '<div style="flex:1;min-width:180px;font-size:12px">'+esc(t.label)+
           '<div class="tipo-contas">D: '+esc(dEf||'—')+' / C: '+esc(cEf||'—')+(inv?' <span style="color:#B26A00">(invertido)</span>':'')+(falta?' <span style="color:#A32D2D">(conta em branco)</span>':'')+
-          (lidos?' <span style="color:#00682F;font-weight:500">· lido do PDF: '+fmtValorBR(lidos)+' (já incluído; só digite se houver valor a mais)</span>':'')+'</div></div>'+
+          (lidos?' <span style="color:#00682F;font-weight:500">· lido do PDF: '+fmtValorBR(lidos)+' (já incluído; só digite se houver valor a mais)</span>':'')+
+          (dasGuias.length?' <span style="color:#00682F;font-weight:500" title="'+esc(dasGuias.join(', '))+'">· da guia'+(dasGuias.length>1?'s':'')+': '+dasGuias.map(function(nm){return fmtValorBR(a.guias[nm].valor);}).join(' + ')+'</span>':'')+'</div></div>'+
         '<input type="text" inputmode="decimal" placeholder="0,00" value="'+(v?fmtValorBR(v):'')+'" '+
           'onchange="setManual(\''+a.id+'\',\''+esc(t.key)+'\',this.value)" '+
           'style="width:140px;height:32px;padding:0 10px;border:0.5px solid #D3D1C7;border-radius:8px;font-size:13px;text-align:right">'+
