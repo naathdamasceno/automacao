@@ -144,7 +144,7 @@ var PADRAO=[
   {key:'estorno_interna',label:'ESTORNO — crédito interna (red. base de cálculo)',hist:'ESTORNO DO CRÉDITO APROVEITADO EM PERC. SUPERIOR AO ESTABELECIDO NA LEGISLAÇÃO PARA OPER. INTERNA, EM FUNÇÃO DA RED. DA B. DE CÁLCULO OU DO CRÉDITO OUTORGADO PREVISTOS, NOS ARTS. 8º, VIII, E 11, III, DO ANEXO IX DO RCTE. IN 1.237/15-GSF - ARTS. 1º, II, B E 2º, I, B.',deb:'1366',cred:'172'},
   {key:'cr_out_atacadista',label:'CR. OUT. — crédito outorgado atacadista 3% interestadual',hist:'CR. OUT. AO COMERCIANTE ATACADISTA EQUIVALENTE A 3% NA SAÍDA INTERESTADUAL, EXCETO EM TRANSFERÊNCIA, DE MERCADORIA PARA COMERCIALIZAÇÃO, PRODUÇÃO OU INDUSTRIALIZAÇÃO. - RCTE - ART. 11, III - ANEXO IX',deb:'30',cred:'1368'},
   {key:'outros_creditos',label:'CRÉDITOS NA APURAÇÃO — 010 se houver imposto a recolher (013); 004 se houver saldo credor (014)',hist:'CREDITOS NA APURAÇÃO DE ICMS SAFRA {filiallabel} - COMPT. {mesano}',deb:'20014',cred:'10032'},
-  {key:'apuracao',label:'APURAÇÃO — saldo devedor ICMS (campo 013)',hist:'APURAÇÃO DE ICMS {mesano}',deb:'172',cred:'30'}
+  {key:'apuracao',label:'APURAÇÃO — zeramento ICMS (010 se houver imposto a recolher; 004 se saldo credor)',hist:'APURAÇÃO DE ICMS {mesano}',deb:'172',cred:'30'}
 ];
 var PKEYS=PADRAO.map(function(t){return t.key;});
 
@@ -983,7 +983,8 @@ function parsePdfLines(lines){
   var v004=valorNaLinha(lines,/004\s*-\s*SUB\s*-?\s*TOTAL/i),v010=valorNaLinha(lines,/010\s*-\s*TOTAL/i);
   var vCred=(!isNaN(v013)&&v013>0)?v010:v004;
   if(!isNaN(vCred)&&vCred>0)lanc.push({tipo:'outros_creditos',valor:vCred,dDisp:dDisp,dFmt:dFmt,mesano:mesano,ex:{mesano:mesano},origem:(!isNaN(v013)&&v013>0)?'010':'004'});
-  if(!isNaN(v013)&&v013>0)lanc.push({tipo:'apuracao',valor:v013,dDisp:dDisp,dFmt:dFmt,mesano:mesano,ex:{mesano:mesano}});
+  /* Apuração (zeramento): mesma regra dos créditos — 013 > 0 lança o 010; saldo credor (014) lança o 004 */
+  if(!isNaN(vCred)&&vCred>0)lanc.push({tipo:'apuracao',valor:vCred,dDisp:dDisp,dFmt:dFmt,mesano:mesano,ex:{mesano:mesano},origem:(!isNaN(v013)&&v013>0)?'010':'004'});
 
   /* Demais itens discriminados (002/003/006/007/012) que a leitura fixa acima não usou:
      ficam guardados para casar com as regras cadastradas da empresa (ver itensAutoDoLivro). */
