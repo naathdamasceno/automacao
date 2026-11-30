@@ -1540,6 +1540,16 @@ function inverterRegraPC(k,key){
 function ordenarRegrasPC(a,e,ts){
   var rank={},n=0,ordemNome={};
   function marca(k){if(k&&!(k in rank))rank[k]=n++;}
+  /* o que a memória preencheu vem primeiro, na ordem das linhas da planilha (PIS antes de COFINS) */
+  if(a&&a.memoria&&a.ordemKey){
+    var pos={};
+    Object.keys(a.ordemKey).forEach(function(k){pos[k]=a.ordemKey[k];});
+    Object.keys(a.ordemFil||{}).forEach(function(kf){var k=kf.split('|')[0];if(!(k in pos)||a.ordemFil[kf]<pos[k])pos[k]=a.ordemFil[kf];});
+    var tk={};ts.forEach(function(t){tk[t.key]=t;});
+    Object.keys(pos).filter(function(k){return tk[k];}).sort(function(x,y){
+      return(pos[x]-pos[y])||((impostoDaRegra(tk[x])==='cofins'?1:0)-(impostoDaRegra(tk[y])==='cofins'?1:0));
+    }).forEach(marca);
+  }
   if(a&&a.memoria&&typeof chaveNomePC==='function'){
     var porNome={};
     ts.forEach(function(t){var imp=impostoDaRegra(t);if(!imp)return;var c=chaveNomePC(t.label);(porNome[c]=porNome[c]||{})[imp]=t.key;});
@@ -1556,6 +1566,28 @@ function ordenarRegrasPC(a,e,ts){
     return{t:t,r:(t.key in rank)?rank[t.key]:1e6+ordemNome[c]*3+imp(t),i:i};
   }).sort(function(x,y){return x.r-y.r||x.i-y.i;}).map(function(x){return x.t;});
 }
+/* Regras de diferença com linha por filial na planilha (ex.: "Venda de Mercadorias Matriz / Filial BA 6-67"):
+   devolve as filiais na ordem da planilha, com a posição da linha. */
+function filiaisDaRegraPC(a,e,t){
+  if(!a.memoria||!a.memoriaOrdem)return[];
+  var imp=impostoDaRegra(t),out=[],vistos={};
+  a.memoriaOrdem.forEach(function(o,idx){
+    var fl=filialDaDescPC(e,o.desc);if(!fl||vistos[fl])return;
+    var r=regraDifEscolhida(e,{desc:o.desc},imp);if(!r||r.key!==t.key)return;
+    vistos[fl]=1;out.push({fil:fl,idx:idx});
+  });
+  return out.length>1?out:[];
+}
+function setManualFilPC(id,key,fil,valor){
+  var a=arquivosPC.filter(function(x){return x.id===id;})[0];if(!a)return;
+  var v=parseValorManual(valor);
+  a.difFil=a.difFil||{};var m=a.difFil[key]=a.difFil[key]||{};
+  if(isNaN(v)||v===0)delete m[fil];
+  else{var ant=m[fil]||0;m[fil]=v<0?-(ant<0?-1:1)*Math.abs(v):(ant<0?-v:v);}
+  var e=db.empresas[a.empresaKey],t=null;tiposManuaisPC(e).forEach(function(x){if(x.key===key)t=x;});
+  if(t){a.ordemFil=a.ordemFil||{};filiaisDaRegraPC(a,e,t).forEach(function(f){if(f.fil===fil)a.ordemFil[key+'|'+fil]=f.idx;});}
+  setTimeout(renderPreviewPC,0);
+}
 function blocoManuaisPC(a,e){
   var ts=ordenarRegrasPC(a,e,tiposManuaisPC(e));if(!ts.length)return'';
   if(!a.mesano)return'';
@@ -1565,6 +1597,8 @@ function blocoManuaisPC(a,e){
   return '<details style="margin-top:10px;padding:10px 12px;border:0.5px dashed #0AE18C;border-radius:8px;background:#F7FDFA"'+(win||a.manualOnly||Object.keys(a.manuais).length?' open':'')+'>'+
     '<summary style="font-size:12px;font-weight:500;cursor:pointer"><i class="ti ti-pencil"></i> Valores digitados — '+ts.length+(win?' regras':' tipos')+' de PIS/COFINS desta empresa</summary><div style="margin-top:8px">'+
     ts.map(function(t){
+      var porFil=filiaisDaRegraPC(a,e,t);
+      if(porFil.length)return linhaManualPorFilialPC(a,e,t,porFil,win);
       var v=a.manuais[t.key],falta=!t.deb||!t.cred,lidos=lidosPorTipo[t.key],pre=(a.preenchidos||{})[t.key];
       var ef=efetivoPC(e,t,v||0,a),man=viraManualPC(e,t),trocou=ef.deb!==t.deb;
       return '<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap">'+
@@ -1580,6 +1614,26 @@ function blocoManuaisPC(a,e){
     }).join('')+
     '<div style="font-size:10px;color:#888">Deixe em branco ou 0 para não lançar. O valor é sempre positivo: se a diferença for negativa, as contas são invertidas.'+(win?' Diferenças: nos débitos o imposto a recolher fica a crédito e nos créditos o imposto a recuperar fica a débito (conforme a regra "Aproveitamento de crédito"). O botão <i class="ti ti-arrows-exchange"></i> troca D/C da regra e fica gravado na empresa.':'')+'</div>'+
   '</div></details>';
+}
+/* Uma linha de digitação por filial (só regras com linha por filial na planilha, ex.: vendas) */
+function linhaManualPorFilialPC(a,e,t,porFil,win){
+  var man=viraManualPC(e,t),fs=getFiliais(e);
+  var nomeFil=function(fl){var ph=filialPlaceholders(e,fl);return ph.filialnome+' ('+fl+')';};
+  return '<div style="margin-bottom:8px;padding:6px 8px;border-left:3px solid #0AE18C;background:#fff;border-radius:4px">'+
+    '<div style="font-size:12px;display:flex;align-items:center;gap:8px"><span style="flex:1">'+esc(t.label)+' <span style="color:#888">— um lançamento por filial</span></span>'+
+    (win?'<button type="button" class="btn btn-secondary btn-sm" title="Trocar Débito e Crédito desta regra (fica gravado na empresa)" aria-label="Inverter contas de '+esc(t.label)+'" onclick="inverterRegraPC(\''+esc(a.empresaKey)+'\',\''+esc(t.key)+'\')" style="height:28px'+(man?';background:#FFF1D6;border-color:#EF9F27':'')+'"><i class="ti ti-arrows-exchange"></i></button>':'')+'</div>'+
+    porFil.map(function(f){
+      var principal=String(f.fil)===String(a.filial);
+      var sv=principal?(a.manuais[t.key]?(a.invertidos&&a.invertidos[t.key]?-a.manuais[t.key]:a.manuais[t.key]):0):((a.difFil||{})[t.key]||{})[f.fil]||0;
+      var ef=principal?efetivoPC(e,t,a.manuais[t.key]||0,a):efetivoPC(e,t,sv,null);
+      var onch=principal?'setManualPC(\''+a.id+'\',\''+esc(t.key)+'\',this.value)':'setManualFilPC(\''+a.id+'\',\''+esc(t.key)+'\',\''+esc(f.fil)+'\',this.value)';
+      return '<div style="display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap">'+
+        '<div style="flex:1;min-width:160px;font-size:12px;padding-left:10px">'+esc(nomeFil(f.fil))+
+          '<div class="tipo-contas">D: '+esc(ef.deb||'—')+' / C: '+esc(ef.cred||'—')+(ef.deb!==t.deb?' <span style="color:#B26A00">(invertido)</span>':'')+'</div></div>'+
+        '<input type="text" inputmode="decimal" placeholder="0,00" aria-label="Valor '+esc(t.label)+' '+esc(nomeFil(f.fil))+'" value="'+(sv?fmtValorBR(Math.abs(sv)):'')+'" onchange="'+onch+'" '+
+          'style="width:140px;height:32px;padding:0 10px;border:0.5px solid #D3D1C7;border-radius:8px;font-size:13px;text-align:right">'+
+      '</div>';
+    }).join('')+'</div>';
 }
 function tabelaWinthor(linhas,max){
   var cols=['NÚM','COD RED','DATA','NAT','VALOR','HISTÓRICO','FIL'];
