@@ -2037,7 +2037,8 @@ function blocoMemoriaPC(a,e){
   var n=Object.keys(a.preenchidos||{}).length,sr=a.memoriaSemRegra||[],difs=a.memoriaDifs||[];
   var regras=tiposManuaisPC(e);
   var html='<div class="alert alert-ok" style="margin-top:8px"><i class="ti ti-check"></i><span>Memória de cálculo lida: <strong>'+n+'</strong> regra(s) preenchida(s) abaixo com o valor da planilha. Confira e ajuste se precisar.</span></div>';
-  if(difs.length){
+  /* lista "Diferenças da planilha" escondida: a regra de cada linha já vem do cadastro (Regras da empresa) */
+  if(false&&difs.length){
     html+='<div style="margin-top:8px;padding:10px 12px;border:0.5px solid #D3D1C7;border-radius:8px;background:#FAFAF8">'+
       '<div style="font-size:12px;font-weight:500;margin-bottom:6px"><i class="ti ti-arrows-diff"></i> Diferenças da planilha (colunas L = PIS e M = COFINS)</div>'+
       difs.map(function(d){
