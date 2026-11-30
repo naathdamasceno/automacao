@@ -1496,6 +1496,15 @@ function lancsComManuaisPC(a,e){
       out.push({tipo:k,valor:Math.abs(v),inverter:efetivoPC(e,t,v,null).inv,diferenca:true,fil:fl,dDisp:dd+'/'+ms+'/'+yy,dFmt:String(yy)+ms+dd,mesano:a.mesano,ex:{mesano:a.mesano},manual:true});
     });
   });
+  /* memória de cálculo: arquivo na ordem das linhas da planilha (PIS antes de COFINS em cada linha) */
+  if(a.memoria&&a.ordemKey){
+    var pos=function(l){
+      var i=l.fil?(a.ordemFil||{})[l.tipo+'|'+l.fil]:a.ordemKey[l.tipo];
+      return i===undefined?1e9:i;
+    };
+    var imp=function(l){var t=tm[l.tipo];return t&&impostoDaRegra(t)==='cofins'?1:0;};
+    out=out.map(function(l,i){return{l:l,i:i};}).sort(function(x,y){return(pos(x.l)-pos(y.l))||(imp(x.l)-imp(y.l))||(x.i-y.i);}).map(function(x){return x.l;});
+  }
   return out;
 }
 /* ═══ Lado das contas (D/C) dos valores digitados de PIS/COFINS ═══
@@ -1925,9 +1934,10 @@ function aplicarMemoriaPC(a,e,ek,forcar){
   /* casa pelo conjunto de palavras (ignora "de", "da"...): "Depreciação Benfeitorias" = "Depreciação de benfeitorias" */
   var chPal=function(x){return palavrasPC(x).slice().sort().join(' ');};
   tiposManuaisPC(e).forEach(function(t){var imp=impostoDaRegra(t);if(!imp)return;var c=chaveNomePC(t.label);(porNome[c]=porNome[c]||{})[imp]=t.key;var c2=chPal(t.label);if(c2&&!/DIFERENCA/.test(normHeader(t.label)))(porNome['#'+c2]=porNome['#'+c2]||{})[imp]=porNome['#'+c2][imp]||t.key;});
-  var manuais={},pre={},semRegra=[],difs=[],difKeys={},difFil={};
-  function soma(k,v){manuais[k]=Math.round(((manuais[k]||0)+v)*100)/100;pre[k]=manuais[k];}
+  var manuais={},pre={},semRegra=[],difs=[],difKeys={},difFil={},ordemKey={},ordemFil={},idxAtual=0;
+  function soma(k,v){if(!(k in ordemKey))ordemKey[k]=idxAtual;manuais[k]=Math.round(((manuais[k]||0)+v)*100)/100;pre[k]=manuais[k];}
   a.memoria.forEach(function(l,idx){
+    idxAtual=idx;
     var temDif=l.difPis||l.difCofins;
     [['pis',l.pis,l.difPis],['cofins',l.cofins,l.difCofins]].forEach(function(p){
       var imp=p[0];
@@ -1936,7 +1946,7 @@ function aplicarMemoriaPC(a,e,ek,forcar){
         var t=regraDifEscolhida(e,l,imp),fl=filialDaDescPC(e,l.desc);
         var outra=fl&&a.filial&&fl!==String(a.filial)?fl:null;
         difs.push({idx:idx,desc:l.desc,lado:l.lado,imp:imp,valor:p[2],key:t?t.key:'',fil:outra});
-        if(t&&outra){var dv=valorDifPC(e,t,l,imp,p[2]);difFil[t.key]=difFil[t.key]||{};difFil[t.key][outra]=Math.round(((difFil[t.key][outra]||0)+dv)*100)/100;difKeys[t.key]=true;}
+        if(t&&outra){var dv=valorDifPC(e,t,l,imp,p[2]);difFil[t.key]=difFil[t.key]||{};ordemFil[t.key+'|'+outra]=idx;difFil[t.key][outra]=Math.round(((difFil[t.key][outra]||0)+dv)*100)/100;difKeys[t.key]=true;}
         else if(t){soma(t.key,valorDifPC(e,t,l,imp,p[2]));difKeys[t.key]=true;}
         return;
       }
@@ -1951,7 +1961,7 @@ function aplicarMemoriaPC(a,e,ek,forcar){
     Object.keys(a.manuais).forEach(function(k){if(a.manuais[k]!==a.preenchidos[k]){manuais[k]=a.manuais[k];invs[k]=!!(a.invertidos&&a.invertidos[k]);}});
   }
   a.invertidos=invs;
-  a.manuais=manuais;a.preenchidos=pre;a.memoriaSemRegra=semRegra;a.memoriaDifs=difs;a.difKeys=difKeys;a.difFil=difFil;a.memoriaAplicada=ek;
+  a.manuais=manuais;a.preenchidos=pre;a.memoriaSemRegra=semRegra;a.memoriaDifs=difs;a.difKeys=difKeys;a.difFil=difFil;a.ordemKey=ordemKey;a.ordemFil=ordemFil;a.memoriaAplicada=ek;
 }
 /* Troca a regra de uma diferença e grava a escolha na empresa (vale para os próximos meses) */
 function setRegraDifPC(id,idx,imp,key){
