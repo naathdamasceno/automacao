@@ -1605,6 +1605,7 @@ function blocoManuaisPC(a,e){
         '<div style="flex:1;min-width:180px;font-size:12px">'+esc(t.label)+
           '<div class="tipo-contas">D: '+esc(ef.deb||'—')+' / C: '+esc(ef.cred||'—')+(trocou?' <span style="color:#B26A00">(invertido)</span>':'')+(falta?' <span style="color:#A32D2D">(conta em branco)</span>':'')+
           (lidos?' <span style="color:#00682F;font-weight:500">· lido da planilha: '+fmtValorBR(lidos)+' (já incluído; só digite se houver valor a mais)</span>':'')+
+          ((a.apuracaoOrigem||{})[t.key]?' <span style="color:#00682F;font-weight:500">· '+esc(a.apuracaoOrigem[t.key])+'</span>':'')+
           (pre!==undefined?(v===pre?' <span style="color:#00682F;font-weight:500">· da planilha</span>':' <span style="color:#B26A00;font-weight:500">· editado (planilha: '+fmtValorBR(pre)+')</span>'):'')+'</div></div>'+
         '<input type="text" inputmode="decimal" placeholder="0,00" aria-label="Valor '+esc(t.label)+'" value="'+(v?fmtValorBR(v):'')+'" '+
           'onchange="setManualPC(\''+a.id+'\',\''+esc(t.key)+'\',this.value)" '+
@@ -1889,7 +1890,7 @@ function lerMemoriaPC(wb){
   var ws=wb.Sheets[nome];
   var rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:null,raw:true});
   var c0=ws['!ref']?XLSX.utils.decode_range(ws['!ref']).s.c:0,colDifP=11-c0,colDifC=12-c0; /* colunas L e M */
-  var cnpj='',mesano='',colDesc=-1,colPis=-1,colCofins=-1,linhas=[],pendentes=[],naApuracao=false,ordem=[];
+  var cnpj='',mesano='',colDesc=-1,colPis=-1,colCofins=-1,linhas=[],pendentes=[],naApuracao=false,ordem=[],apur={};
   function proxima(r,ci){for(var j=ci+1;j<r.length;j++){if(r[j]!==null&&String(r[j]).trim()!=='')return r[j];}return null;}
   function mesAno(v){
     if(typeof v==='number'&&XLSX.SSF){var d=XLSX.SSF.parse_date_code(v);if(d)return String(d.m).padStart(2,'0')+'/'+d.y;}
@@ -1915,6 +1916,7 @@ function lerMemoriaPC(wb){
     if(/^TOTAL DE (DEBITO|CREDITO)/.test(dn)){
       var lado=/CREDITO/.test(dn)?'cred':'deb';
       pendentes.forEach(function(l){l.lado=lado;});pendentes=[];
+      if(naApuracao)apur[lado]={pis:vp,cofins:vc};
       if(naApuracao&&lado==='deb'&&(vp||vc))ordem.push({desc:'Aproveitamento de crédito',chave:'APROVEITAMENTO DE CREDITO'}),linhas.push({desc:'Aproveitamento de crédito (Total de Débitos da apuração)',chave:'APROVEITAMENTO DE CREDITO',pis:vp,cofins:vc,difPis:0,difCofins:0,lado:'',apuracao:true});
       return;
     }
@@ -1926,7 +1928,7 @@ function lerMemoriaPC(wb){
     linhas.push(l);pendentes.push(l);
   });
   if(!linhas.length)return null;
-  return{cnpj:cnpj,mesano:mesano,linhas:linhas,ordem:ordem};
+  return{cnpj:cnpj,mesano:mesano,linhas:linhas,ordem:ordem,apuracao:(apur.deb&&apur.cred)?apur:null};
 }
 /* Nome "limpo" para casar linha da memória com regra: sem PIS/COFINS, sem parênteses, sem (+)/(-), singular */
 function chaveNomePC(s){
@@ -2009,6 +2011,18 @@ function aplicarMemoriaPC(a,e,ek,forcar){
       if(k)soma(k,p[1]);else semRegra.push({desc:l.desc,imp:imp.toUpperCase(),valor:p[1]});
     });
   });
+  /* APURAÇÃO DE PIS/COFINS (bloco APURAÇÃO da planilha): saldo credor (créditos > débitos) → Total de Débitos;
+     imposto a recolher → Total de Créditos */
+  a.apuracaoOrigem={};
+  if(a.memoriaApuracao){
+    ['pis','cofins'].forEach(function(imp){
+      var t=regraApuracaoPC(e,imp);if(!t)return;
+      var d=a.memoriaApuracao.deb[imp]||0,c=a.memoriaApuracao.cred[imp]||0;
+      var credor=c>d,v=Math.round((credor?d:c)*100)/100;if(!v)return;
+      idxAtual=1e6;soma(t.key,v);
+      a.apuracaoOrigem[t.key]=(credor?'saldo credor → Total de Débitos ':'a recolher → Total de Créditos ')+fmtValorBR(v);
+    });
+  }
   var invs={};
   Object.keys(manuais).forEach(function(k){if(manuais[k]<0){invs[k]=true;manuais[k]=Math.abs(manuais[k]);pre[k]=manuais[k];}});
   if(forcar&&a.manuais&&a.preenchidos){ /* preserva edições manuais */
@@ -2080,7 +2094,7 @@ function readOneXlsxPC(file){
         var mem=ehResumoPC(wb)?null:lerMemoriaPC(wb);
         if(mem){
           var mt=matchEmpresaByCnpj(mem.cnpj);
-          resolve({nome:file.name,mesano:mem.mesano,cnpj:mem.cnpj,lancamentos:[],memoria:mem.linhas,memoriaOrdem:mem.ordem,empresaKey:mt?mt.key:null,filial:mt?mt.fil:null});
+          resolve({nome:file.name,mesano:mem.mesano,cnpj:mem.cnpj,lancamentos:[],memoria:mem.linhas,memoriaOrdem:mem.ordem,memoriaApuracao:mem.apuracao,empresaKey:mt?mt.key:null,filial:mt?mt.fil:null});
           return;
         }
         var sheetName=wb.SheetNames.find(function(n){return!/aliquota\s*zero/i.test(n);})||wb.SheetNames[0];
