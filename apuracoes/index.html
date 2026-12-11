@@ -3438,9 +3438,11 @@ function cfBaixarExcel(){
 }
 
 /* ══════════════════ NOTAS TOMADAS (Prefeitura x Contabilidade) ══════════════════ */
-var NT={pref:null,cont:null,avisos:[],res:null,soDiv:false};
+var NT={pref:null,cont:null,parc:null,avisos:[],res:null,soDiv:false};
+var NT_PARC_KEY='apuracoes-parceiros';
+try{NT.parc=JSON.parse(localStorage.getItem(NT_PARC_KEY)||'null');}catch(e){NT.parc=null;}
 var NT_TOL=0.01;
-var NT_STATUS=['Diferença de valor','Só na Prefeitura','Possível correspondência','Só na Contabilidade','OK'];
+var NT_STATUS=['Diferença de valor','Fornecedor diferente','Só na Prefeitura','Possível correspondência','Só na Contabilidade','OK'];
 function ntNorm(s){return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();}
 function ntBRL(s){s=String(s==null?'':s).replace(/R\$/g,'').replace(/\s/g,'');if(!s)return 0;return parseFloat(s.replace(/\./g,'').replace(',','.'))||0;}
 function ntR2(v){return Math.round((Number(v)||0)*100)/100;}
@@ -3506,6 +3508,21 @@ function ntVizinho(items,ref,eixo){
 }
 
 /* Relatório "Lançamentos Contábeis" do Sankhya (.xls/.xlsx) */
+/* Relação de parceiros do Sankhya: Cód. Parceiro, Razão social / Nome Parceiro, CNPJ / CPF */
+function ntLerParceiros(aoa){
+  var hi=-1,cab=null;
+  for(var i=0;i<Math.min(aoa.length,30);i++){var r=(aoa[i]||[]).map(ntNorm);if(r.indexOf('COD. PARCEIRO')>=0&&r.indexOf('CNPJ / CPF')>=0){hi=i;cab=r;break;}}
+  if(hi<0)return null;
+  var cC=cab.indexOf('COD. PARCEIRO'),cR=cab.indexOf('RAZAO SOCIAL'),cN=cab.indexOf('NOME PARCEIRO'),cD=cab.indexOf('CNPJ / CPF');
+  var porCod={},porCnpj={},n=0;
+  for(var j=hi+1;j<aoa.length;j++){
+    var r=aoa[j]||[],cod=r[cC];if(cod===null||cod===undefined||cod==='')continue;
+    var doc=String(r[cD]||'').replace(/\D/g,''),nome=String((cR>=0&&r[cR])||(cN>=0&&r[cN])||'').trim();
+    porCod[String(cod)]={nome:nome,cnpj:doc};n++;
+    if(doc&&!porCnpj[doc])porCnpj[doc]=nome;
+  }
+  return n?{porCod:porCod,porCnpj:porCnpj,n:n}:null;
+}
 function ntLerContabil(aoa){
   var hi=-1,cab=null;
   for(var i=0;i<Math.min(aoa.length,30);i++){var r=(aoa[i]||[]).map(ntNorm);if(r.indexOf('NUM. DOCUMENTO')>=0&&r.indexOf('VALOR DEBITO')>=0){hi=i;cab=r;break;}}
@@ -3535,32 +3552,37 @@ function ntLerContabil(aoa){
 }
 
 function ntChaves(n){var s=String(n),k=[n];if(s.length>=8&&s.slice(0,2)==='20')k.push(parseInt(s.slice(4),10));return k;}
-function ntConciliar(pref,cont){
+function ntConciliar(pref,cont,parc){
   var usados={},idx={},linhas=[],cnpjParc={};
+  /* com a relação de parceiros, cada nota contábil ganha o CNPJ do fornecedor */
+  cont.ordem.forEach(function(ch){var d=cont.docs[ch],pc=parc&&parc.porCod[String(d.parceiro)];d.cnpj=pc?pc.cnpj:'';});
   cont.ordem.forEach(function(ch){ntChaves(cont.docs[ch].nf).forEach(function(k){(idx[k]=idx[k]||[]).push(ch);});});
   var livres=function(nf){return(idx[nf]||[]).filter(function(ch){return!usados[ch];});};
+  /* mesmo fornecedor? true / false / null (sem CNPJ para comparar) */
+  var mesmoForn=function(p,ch){var c=cont.docs[ch];if(p.cnpj&&c.cnpj)return p.cnpj===c.cnpj;var pc=cnpjParc[p.cnpj];return pc!==undefined&&c.parceiro!==''?pc===c.parceiro:null;};
+  var igualV=function(p,ch){return Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;};
   var casar=function(p,ch,t,obs){usados[ch]=1;var c=cont.docs[ch];if(p.cnpj&&c.parceiro!=='')cnpjParc[p.cnpj]=c.parceiro;linhas.push({t:t,p:p,c:c,obs:obs||''});};
-  /* 1ª passada: mesmo número e mesmo valor */
-  var resto=[];
-  pref.linhas.forEach(function(p){
-    var cand=livres(p.nf).filter(function(ch){return Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;});
-    if(cand.length)casar(p,cand[0],'num');else resto.push(p);
-  });
-  /* 2ª passada: mesmo número, valor diferente. Com várias notas de mesmo número, fica a do mesmo fornecedor (pelo CNPJ já casado) ou a de valor mais próximo */
-  var pend=[];
-  resto.forEach(function(p){
-    var cand=livres(p.nf);
-    if(!cand.length){pend.push(p);return;}
-    var pc=cnpjParc[p.cnpj],mesmo=pc!==undefined?cand.filter(function(ch){return cont.docs[ch].parceiro===pc;}):[];
-    var lista=mesmo.length?mesmo:cand;
-    lista.sort(function(x,y){return Math.abs(cont.docs[x].valor-p.valor)-Math.abs(cont.docs[y].valor-p.valor);});
-    casar(p,lista[0],'num',cand.length>1&&!mesmo.length?'Há '+cand.length+' notas com o número '+p.nf+' na contabilidade (fornecedores diferentes); ficou a de valor mais próximo – conferir o fornecedor':'');
-  });
-  /* 3ª passada: só pelo valor */
-  pend.forEach(function(p){
-    var cand=cont.ordem.filter(function(ch){return!usados[ch]&&Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;});
-    if(cand.length===1)casar(p,cand[0],'valor');
-    else linhas.push({t:'so_pref',p:p,c:null});
+  var pega=function(lista,p){lista.sort(function(x,y){return Math.abs(cont.docs[x].valor-p.valor)-Math.abs(cont.docs[y].valor-p.valor);});return lista[0];};
+  var fila=pref.linhas.slice(),prox;
+  /* 1) mesmo número, mesmo fornecedor (CNPJ) e mesmo valor */
+  prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===true&&igualV(p,ch);});if(c.length)casar(p,c[0],'num');else prox.push(p);});fila=prox;
+  /* 2) mesmo número e mesmo valor, fornecedor sem CNPJ para comparar */
+  prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===null&&igualV(p,ch);});if(c.length)casar(p,c[0],'num');else prox.push(p);});fila=prox;
+  /* 3) mesmo número e mesmo fornecedor, valor diferente */
+  prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===true;});if(c.length)casar(p,pega(c,p),'num');else prox.push(p);});fila=prox;
+  /* 4) mesmo número, fornecedor sem CNPJ para comparar, valor diferente */
+  prox=[];fila.forEach(function(p){
+    var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===null;});
+    if(c.length)casar(p,pega(c,p),'num',c.length>1?'Há '+c.length+' notas com o número '+p.nf+' na contabilidade; ficou a de valor mais próximo – conferir o fornecedor':'');else prox.push(p);
+  });fila=prox;
+  /* 5) mesmo fornecedor e mesmo valor, número diferente */
+  prox=[];fila.forEach(function(p){var c=cont.ordem.filter(function(ch){return!usados[ch]&&mesmoForn(p,ch)===true&&igualV(p,ch);});if(c.length===1)casar(p,c[0],'valor');else prox.push(p);});fila=prox;
+  /* 6) mesmo número e mesmo valor, mas o CNPJ do fornecedor não bate */
+  prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===false&&igualV(p,ch);});if(c.length)casar(p,c[0],'forn');else prox.push(p);});fila=prox;
+  /* 7) só pelo valor (fornecedor sem CNPJ para comparar) */
+  fila.forEach(function(p){
+    var c=cont.ordem.filter(function(ch){return!usados[ch]&&mesmoForn(p,ch)!==false&&igualV(p,ch);});
+    if(c.length===1)casar(p,c[0],'valor');else linhas.push({t:'so_pref',p:p,c:null});
   });
   cont.ordem.forEach(function(ch){if(!usados[ch])linhas.push({t:'so_cont',p:null,c:cont.docs[ch]});});
   var res=linhas.map(function(l){
@@ -3570,11 +3592,14 @@ function ntConciliar(pref,cont){
     else{
       var igual=Math.abs(vp-vc)<=NT_TOL;
       st=igual?(l.t==='valor'?'Possível correspondência':'OK'):'Diferença de valor';
-      if(l.t==='valor')obs='Casada só pelo valor: NF Prefeitura '+p.nf+' x NF Contábil '+c.nf;
+      if(l.t==='forn'){st='Fornecedor diferente';obs='Mesmo número e valor, mas o CNPJ da Prefeitura ('+ntFmtCnpj(p.cnpj)+') não é o do parceiro lançado ('+ntFmtCnpj(c.cnpj)+')';}
+      if(l.t==='valor')obs='Casada pelo valor'+(p.cnpj&&c.cnpj===p.cnpj?' e fornecedor':'')+': NF Prefeitura '+p.nf+' x NF Contábil '+c.nf;
       if(!igual)obs='Valor da nota diferente entre Prefeitura e Contabilidade';
       if(l.obs)obs=(obs?obs+'. ':'')+l.obs;
     }
-    return{status:st,nfPref:p?p.nf:null,nfCont:c?c.nf:null,fornecedor:c?c.fornecedor:'',cnpj:p?p.cnpj:'',dataLanc:c?c.datas.join(', '):'',
+    if(parc&&p&&p.cnpj&&!parc.porCnpj[p.cnpj])obs=(obs?obs+'. ':'')+'CNPJ do prestador não está na relação de parceiros';
+    return{status:st,nfPref:p?p.nf:null,nfCont:c?c.nf:null,prestador:p&&parc?(parc.porCnpj[p.cnpj]||''):'',fornecedor:c?c.fornecedor:'',
+      cnpj:p?p.cnpj:'',cnpjCont:c?(c.cnpj||''):'',dataLanc:c?c.datas.join(', '):'',
       vPref:vp,vCont:vc,dif:ntR2((vc||0)-(vp||0)),dtIns:p?p.dtins:'',obs:obs};
   });
   res.sort(function(a,b){return(NT_STATUS.indexOf(a.status)-NT_STATUS.indexOf(b.status))||((a.nfPref||a.nfCont||0)-(b.nfPref||b.nfCont||0));});
@@ -3591,39 +3616,39 @@ function ntMontarWorkbook(ExcelJS,ctx){
   var FONT={name:'Arial',size:10};
   var estiloCab=function(row){row.height=30;row.eachCell(function(c){c.fill=HEAD;c.font=HFONT;c.alignment={vertical:'middle',horizontal:'center',wrapText:true};});};
   var COR={'OK':['FFC9F7E2','FF00682F'],'Diferença de valor':['FFFFE5E5','FFA32D2D'],'Só na Prefeitura':['FFFFE5E5','FFA32D2D'],
-    'Só na Contabilidade':['FFFFF1D6','FF854F0B'],'Possível correspondência':['FFE6F1FB','FF185FA5']};
+    'Só na Contabilidade':['FFFFF1D6','FF854F0B'],'Possível correspondência':['FFE6F1FB','FF185FA5'],'Fornecedor diferente':['FFFFE5E5','FFA32D2D']};
   var rs=wb.addWorksheet('Resumo');
   /* Conciliação */
   var ws=wb.addWorksheet('Conciliação',{views:[{state:'frozen',ySplit:4}]});
   ws.getCell('A1').value='Confronto de Notas Tomadas – Prefeitura x Contabilidade'+(ctx.empresa?' – '+ctx.empresa:'')+(ctx.competencia?' – '+ctx.competencia:'');
   ws.getCell('A1').font={name:'Arial',bold:true,size:13};
   ws.getCell('A2').value='Prefeitura: '+(ctx.arqPref||'')+'   |   Contabilidade: '+(ctx.arqCont||'');ws.getCell('A2').font={name:'Arial',size:9,color:{argb:'FF888888'}};
-  var H=['Status','NF Prefeitura','NF Contábil','Fornecedor (Contábil)','CNPJ Prestador','Data Lançamento','Data Inserção Pref.','Valor Prefeitura','Valor Contábil','Diferença (Contábil − Pref.)','Observação'];
+  var H=['Status','NF Prefeitura','NF Contábil','Prestador (Prefeitura)','CNPJ Prefeitura','Fornecedor (Contábil)','CNPJ Contábil','Data Lançamento','Data Inserção Pref.','Valor Prefeitura','Valor Contábil','Diferença (Contábil − Pref.)','Observação'];
   estiloCab(ws.getRow(4));H.forEach(function(h,i){ws.getRow(4).getCell(i+1).value=h;});estiloCab(ws.getRow(4));
   var R0=5;
   res.linhas.forEach(function(l,i){
     var r=R0+i,row=ws.getRow(r);
-    ntSetRow(row,[l.status,l.nfPref,l.nfCont,l.fornecedor,ntFmtCnpj(l.cnpj),l.dataLanc,l.dtIns,l.vPref,l.vCont,{formula:'N(I'+r+')-N(H'+r+')',result:l.dif},l.obs]);
+    ntSetRow(row,[l.status,l.nfPref,l.nfCont,l.prestador,ntFmtCnpj(l.cnpj),l.fornecedor,ntFmtCnpj(l.cnpjCont),l.dataLanc,l.dtIns,l.vPref,l.vCont,{formula:'N(K'+r+')-N(J'+r+')',result:l.dif},l.obs]);
     var cor=COR[l.status];
-    row.eachCell({includeEmpty:true},function(c,col){if(col>11)return;c.font=FONT;c.fill={type:'pattern',pattern:'solid',fgColor:{argb:cor[0]}};c.border={bottom:{style:'thin',color:{argb:'FFE5E5E5'}}};});
+    row.eachCell({includeEmpty:true},function(c,col){if(col>13)return;c.font=FONT;c.fill={type:'pattern',pattern:'solid',fgColor:{argb:cor[0]}};c.border={bottom:{style:'thin',color:{argb:'FFE5E5E5'}}};});
     row.getCell(1).font={name:'Arial',size:10,bold:true,color:{argb:cor[1]}};
-    [8,9,10].forEach(function(c){row.getCell(c).numFmt=FMT;});
-    row.getCell(11).alignment={wrapText:true,vertical:'top'};
+    [10,11,12].forEach(function(c){row.getCell(c).numFmt=FMT;});
+    row.getCell(13).alignment={wrapText:true,vertical:'top'};
   });
   var RN=R0+res.linhas.length-1,RT=RN+1;
   ws.getCell('A'+RT).value='TOTAL';
-  ['H','I','J'].forEach(function(L){ws.getCell(L+RT).value={formula:'SUM('+L+R0+':'+L+RN+')'};ws.getCell(L+RT).numFmt=FMT;});
+  ['J','K','L'].forEach(function(L){ws.getCell(L+RT).value={formula:'SUM('+L+R0+':'+L+RN+')'};ws.getCell(L+RT).numFmt=FMT;});
   ws.getRow(RT).eachCell(function(c){c.font={name:'Arial',bold:true};c.border={top:{style:'thin'}};});
-  [24,12,13,40,19,14,14,15,15,16,55].forEach(function(w,i){ws.getColumn(i+1).width=w;});
-  ws.autoFilter={from:{row:4,column:1},to:{row:4,column:11}};
+  [22,12,13,38,19,38,19,14,14,15,15,16,55].forEach(function(w,i){ws.getColumn(i+1).width=w;});
+  ws.autoFilter={from:{row:4,column:1},to:{row:4,column:13}};
   /* Resumo */
   rs.getCell('A1').value='Resumo do confronto de notas';rs.getCell('A1').font={name:'Arial',bold:true,size:13};
   ntSetRow(rs.getRow(3),['Status','Qtde','Valor Prefeitura','Valor Contábil','Diferença']);estiloCab(rs.getRow(3));
   var rng=function(L){return"'Conciliação'!$"+L+"$"+R0+":$"+L+"$"+RN;};
   NT_STATUS.forEach(function(s,i){
     var r=4+i,x=res.resumo[s];
-    ntSetRow(rs.getRow(r),[s,{formula:'COUNTIF('+rng('A')+',A'+r+')',result:x.n},{formula:'SUMIF('+rng('A')+',A'+r+','+rng('H')+')',result:x.vp},
-      {formula:'SUMIF('+rng('A')+',A'+r+','+rng('I')+')',result:x.vc},{formula:'D'+r+'-C'+r,result:ntR2(x.vc-x.vp)}]);
+    ntSetRow(rs.getRow(r),[s,{formula:'COUNTIF('+rng('A')+',A'+r+')',result:x.n},{formula:'SUMIF('+rng('A')+',A'+r+','+rng('J')+')',result:x.vp},
+      {formula:'SUMIF('+rng('A')+',A'+r+','+rng('K')+')',result:x.vc},{formula:'D'+r+'-C'+r,result:ntR2(x.vc-x.vp)}]);
     rs.getRow(r).eachCell(function(c){c.font=FONT;});
     rs.getCell('A'+r).fill={type:'pattern',pattern:'solid',fgColor:{argb:COR[s][0]}};rs.getCell('A'+r).font={name:'Arial',size:10,bold:true,color:{argb:COR[s][1]}};
     ['C','D','E'].forEach(function(L){rs.getCell(L+r).numFmt=FMT;});
@@ -3638,13 +3663,13 @@ function ntMontarWorkbook(ExcelJS,ctx){
   [26,8,16,16,14].forEach(function(w,i){rs.getColumn(i+1).width=w;});
   /* bases */
   var bp=wb.addWorksheet('Prefeitura');
-  ntSetRow(bp.getRow(1),['Competência','Origem','NF','CNPJ Prestador','Atividade','Valor Serviço','Situação','Condição','Data Inserção']);estiloCab(bp.getRow(1));
-  ctx.pref.linhas.forEach(function(p,i){var row=bp.getRow(2+i);ntSetRow(row,[p.comp,p.origem,p.nf,ntFmtCnpj(p.cnpj),p.ativ,p.valor,p.situacao,p.cond,p.dtins]);row.eachCell(function(c){c.font=FONT;});row.getCell(6).numFmt=FMT;});
-  [12,24,10,19,16,14,10,12,13].forEach(function(w,i){bp.getColumn(i+1).width=w;});
+  ntSetRow(bp.getRow(1),['Competência','Origem','NF','Prestador','CNPJ Prestador','Atividade','Valor Serviço','Situação','Condição','Data Inserção']);estiloCab(bp.getRow(1));
+  ctx.pref.linhas.forEach(function(p,i){var row=bp.getRow(2+i);ntSetRow(row,[p.comp,p.origem,p.nf,(ctx.parc&&ctx.parc.porCnpj[p.cnpj])||'',ntFmtCnpj(p.cnpj),p.ativ,p.valor,p.situacao,p.cond,p.dtins]);row.eachCell(function(c){c.font=FONT;});row.getCell(7).numFmt=FMT;});
+  [12,24,10,40,19,16,14,10,12,13].forEach(function(w,i){bp.getColumn(i+1).width=w;});
   var bc=wb.addWorksheet('Contábil');
-  ntSetRow(bc.getRow(1),['NF','Fornecedor','Valor','Data Lançamento','Conta(s) Débito','Cód. Parceiro','Nro. Único','Lote']);estiloCab(bc.getRow(1));
-  ctx.cont.ordem.forEach(function(ch,i){var d=ctx.cont.docs[ch],row=bc.getRow(2+i);ntSetRow(row,[d.nf,d.fornecedor,d.valor,d.datas.join(', '),d.contas.join(' | '),d.parceiro,d.unico,d.lote]);row.eachCell(function(c){c.font=FONT;});row.getCell(3).numFmt=FMT;});
-  [12,44,14,14,44,12,11,8].forEach(function(w,i){bc.getColumn(i+1).width=w;});
+  ntSetRow(bc.getRow(1),['NF','Fornecedor','CNPJ','Valor','Data Lançamento','Conta(s) Débito','Cód. Parceiro','Nro. Único','Lote']);estiloCab(bc.getRow(1));
+  ctx.cont.ordem.forEach(function(ch,i){var d=ctx.cont.docs[ch],row=bc.getRow(2+i);ntSetRow(row,[d.nf,d.fornecedor,ntFmtCnpj(d.cnpj),d.valor,d.datas.join(', '),d.contas.join(' | '),d.parceiro,d.unico,d.lote]);row.eachCell(function(c){c.font=FONT;});row.getCell(4).numFmt=FMT;});
+  [12,44,19,14,14,44,12,11,8].forEach(function(w,i){bc.getColumn(i+1).width=w;});
   wb.calcProperties={fullCalcOnLoad:true};
   return wb;
 }
@@ -3655,7 +3680,7 @@ function paneNotas(){
   '<div class="card">'+
     '<div class="drop" id="drop-nt" onclick="document.getElementById(\'nt-in\').click()">'+
       '<i class="ti ti-file-invoice" style="font-size:32px;color:#0AE18C;display:block;margin-bottom:6px"></i>'+
-      '<div class="drop-label">Clique ou arraste o <strong>PDF de serviços tomados da Prefeitura</strong> e a planilha de <strong>Lançamentos Contábeis</strong> do Sankhya (.xls/.xlsx)</div>'+
+      '<div class="drop-label">Clique ou arraste o <strong>PDF de serviços tomados da Prefeitura</strong> e a planilha de <strong>Lançamentos Contábeis</strong> do Sankhya (.xls/.xlsx). A <strong>relação de Parceiros</strong> também pode vir aqui (fica salva neste navegador).</div>'+
       '<div class="drop-name" id="drop-name-nt"></div>'+
     '</div>'+
     '<input type="file" id="nt-in" accept=".xlsx,.xls,.pdf" multiple style="display:none">'+
@@ -3699,10 +3724,15 @@ function ntCarregar(fileList){
         var achou=false;
         wb.SheetNames.forEach(function(n){
           if(achou)return;
-          var c=ntLerContabil(XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null,raw:true}));
+          var aoa=XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null,raw:true});
+          var pr=ntLerParceiros(aoa);
+          if(pr){pr.arquivo=f.name;pr.em=new Date().toISOString();NT.parc=pr;achou=true;
+            try{localStorage.setItem(NT_PARC_KEY,JSON.stringify(pr));}catch(e){avisos.push('Relação de parceiros lida, mas não consegui salvar neste navegador (vale só agora).');}
+            return;}
+          var c=ntLerContabil(aoa);
           if(c&&c.ordem.length){c.arquivo=f.name;NT.cont=c;achou=true;}
         });
-        if(!achou)avisos.push(f.name+': não reconheci (esperava o relatório Lançamentos Contábeis com Núm. Documento, Valor Débito...).');
+        if(!achou)avisos.push(f.name+': não reconheci (esperava o relatório Lançamentos Contábeis com Núm. Documento, Valor Débito... ou a relação de Parceiros com Cód. Parceiro e CNPJ / CPF).');
       }).catch(function(err){avisos.push(f.name+': '+(err.message||err));});
     }
     avisos.push(f.name+': formato não aceito (use .pdf, .xls ou .xlsx).');
@@ -3713,7 +3743,7 @@ function ntCarregar(fileList){
     NT.avisos=avisos;ntRender();
   });
 }
-function ntLimpar(q){if(q==='pref')NT.pref=null;if(q==='cont')NT.cont=null;NT.avisos=[];
+function ntLimpar(q){if(q==='pref')NT.pref=null;if(q==='cont')NT.cont=null;if(q==='parc'){NT.parc=null;try{localStorage.removeItem(NT_PARC_KEY);}catch(e){}}NT.avisos=[];
   if(!NT.pref&&!NT.cont){var d=document.getElementById('drop-nt');if(d)d.classList.remove('done');var n=document.getElementById('drop-name-nt');if(n){n.textContent='';n.style.display='none';}}
   ntRender();}
 function ntEmpresaNome(){
@@ -3728,23 +3758,25 @@ function ntRender(){
   var h='';
   if(NT.pref)h+=item('ti-file-type-pdf','<strong>Prefeitura:</strong> '+esc(NT.pref.arquivo)+' — '+esc(NT.pref.razao||'')+(NT.pref.competencia?' — '+esc(NT.pref.competencia):'')+' — '+NT.pref.linhas.length+' notas','pref');
   if(NT.cont)h+=item('ti-file-spreadsheet','<strong>Contabilidade:</strong> '+esc(NT.cont.arquivo)+' — '+NT.cont.ordem.length+' notas','cont');
+  if(NT.parc)h+=item('ti-address-book','<strong>Parceiros:</strong> '+esc(NT.parc.arquivo||'')+' — '+NT.parc.n+' parceiros'+(NT.parc.em?' <span style="color:#888">(salva em '+new Date(NT.parc.em).toLocaleDateString('pt-BR')+')</span>':''),'parc');
+  else h+='<div style="font-size:12px;color:#854F0B;padding:2px 0"><i class="ti ti-alert-triangle"></i> Sem relação de parceiros: o confronto usa só número e valor. Solte a relação de Parceiros do Sankhya para conferir também o CNPJ do prestador.</div>';
   arqs.innerHTML=((NT.avisos&&NT.avisos.length)?'<div class="alert alert-warn"><i class="ti ti-alert-triangle"></i><span>'+NT.avisos.map(esc).join('<br>')+'</span></div>':'')+h;
   if(!NT.pref||!NT.cont){NT.res=null;btn.disabled=true;
     out.innerHTML='<div class="card" style="font-size:12px;color:#888;font-style:italic">'+(!NT.pref&&!NT.cont?'Carregue os dois arquivos para ver o confronto.':'Falta '+(!NT.pref?'o PDF da Prefeitura.':'a planilha de Lançamentos Contábeis.'))+'</div>';return;}
-  var res=NT.res=ntConciliar(NT.pref,NT.cont);btn.disabled=false;
+  var res=NT.res=ntConciliar(NT.pref,NT.cont,NT.parc);btn.disabled=false;
   var rs=res.resumo,fm=function(v){return v===null||v===undefined?'':(Math.abs(v)<NT_TOL?'-':(v<0?'('+_fmtBR(-v)+')':_fmtBR(v)));};
   var chip=function(s,cls){var x=rs[s];return'<div class="cf-chip '+(x.n?cls:'good')+'"><div class="cf-n">'+x.n+'</div><div class="cf-l">'+s+'</div><div class="cf-d">'+(x.n?'R$ '+_fmtBR(Math.max(x.vp,x.vc)):'')+'</div></div>';};
   var html='<div class="card"><div class="cf-chips">'+
     '<div class="cf-chip good"><div class="cf-n">'+rs['OK'].n+'</div><div class="cf-l">Notas OK</div><div class="cf-d">R$ '+_fmtBR(rs['OK'].vp)+'</div></div>'+
-    chip('Diferença de valor','bad')+chip('Só na Prefeitura','bad')+chip('Só na Contabilidade','warn')+chip('Possível correspondência','info')+
+    chip('Diferença de valor','bad')+chip('Fornecedor diferente','bad')+chip('Só na Prefeitura','bad')+chip('Só na Contabilidade','warn')+chip('Possível correspondência','info')+
   '</div><label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:10px"><input type="checkbox" '+(NT.soDiv?'checked':'')+' onchange="NT.soDiv=this.checked;ntRender()"> Mostrar só o que precisa de atenção</label></div>';
-  var cls={'OK':'cf-ok','Diferença de valor':'cf-bad','Só na Prefeitura':'cf-bad','Só na Contabilidade':'cf-warn','Possível correspondência':'cf-info'};
+  var cls={'OK':'cf-ok','Diferença de valor':'cf-bad','Fornecedor diferente':'cf-bad','Só na Prefeitura':'cf-bad','Só na Contabilidade':'cf-warn','Possível correspondência':'cf-info'};
   var ls=res.linhas.filter(function(l){return!NT.soDiv||l.status!=='OK';});
   html+='<div class="preview-wrap card" style="padding:.5rem"><table class="preview-table cf-tab"><tr>'+
-    ['NF Pref.','NF Contábil','Fornecedor','CNPJ Prestador','Data Lanç.','Valor Prefeitura','Valor Contábil','Diferença','Status','Observação'].map(function(x){return'<th>'+x+'</th>';}).join('')+'</tr>'+
-    ls.map(function(l){return'<tr><td>'+(l.nfPref||'')+'</td><td>'+(l.nfCont||'')+'</td><td title="'+esc(l.fornecedor)+'">'+esc(String(l.fornecedor).slice(0,34))+'</td><td>'+esc(ntFmtCnpj(l.cnpj))+'</td><td>'+esc(l.dataLanc)+'</td>'+
+    ['NF Pref.','NF Contábil','Prestador (Prefeitura)','CNPJ Prefeitura','Fornecedor (Contábil)','CNPJ Contábil','Data Lanç.','Valor Prefeitura','Valor Contábil','Diferença','Status','Observação'].map(function(x){return'<th>'+x+'</th>';}).join('')+'</tr>'+
+    ls.map(function(l){return'<tr><td>'+(l.nfPref||'')+'</td><td>'+(l.nfCont||'')+'</td><td title="'+esc(l.prestador)+'">'+esc(l.prestador)+'</td><td>'+esc(ntFmtCnpj(l.cnpj))+'</td><td title="'+esc(l.fornecedor)+'">'+esc(l.fornecedor)+'</td><td'+(l.cnpj&&l.cnpjCont&&l.cnpj!==l.cnpjCont?' style="color:#A32D2D;font-weight:600"':'')+'>'+esc(ntFmtCnpj(l.cnpjCont))+'</td><td>'+esc(l.dataLanc)+'</td>'+
       '<td class="n">'+fm(l.vPref)+'</td><td class="n">'+fm(l.vCont)+'</td><td class="n">'+fm(l.dif)+'</td><td><span class="cf-st '+cls[l.status]+'">'+l.status+'</span></td><td style="font-family:inherit">'+esc(l.obs)+'</td></tr>';}).join('')+
-    (ls.length?'':'<tr><td colspan="10" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+'</table></div>';
+    (ls.length?'':'<tr><td colspan="12" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+'</table></div>';
   out.innerHTML=html;
 }
 function ntBaixarExcel(){
@@ -3753,7 +3785,7 @@ function ntBaixarExcel(){
   st.textContent='Gerando Excel…';st.className='status-msg';
   var emp=ntEmpresaNome(),comp=NT.pref.competencia||'';
   carregarExcelJS().then(function(ExcelJS){
-    return ntMontarWorkbook(ExcelJS,{res:NT.res,pref:NT.pref,cont:NT.cont,empresa:emp,competencia:comp,arqPref:NT.pref.arquivo,arqCont:NT.cont.arquivo}).xlsx.writeBuffer();
+    return ntMontarWorkbook(ExcelJS,{res:NT.res,pref:NT.pref,cont:NT.cont,parc:NT.parc,empresa:emp,competencia:comp,arqPref:NT.pref.arquivo,arqCont:NT.cont.arquivo}).xlsx.writeBuffer();
   }).then(function(buf){
     var nome='CONFRONTO_NOTAS_TOMADAS'+(emp?'_'+ntNorm(emp).split(' ')[0].replace(/[^A-Z0-9]/g,''):'')+(comp?'_'+comp.replace('/','_'):'')+'.xlsx';
     return saveFile(nome,new Uint8Array(buf)).then(function(){st.textContent='Excel gerado: '+nome;st.className='status-msg ok';});
