@@ -506,20 +506,22 @@ function renderMain(){
   var p={canEdit:ME.canEdit};
   app.innerHTML=topbar()+
     '<div class="tabs">'+
-      '<button class="tab active" onclick="sTab(\'apuracao\',this)"><i class="ti ti-chart-bar"></i> Apuração</button>'+
+      '<button class="tab active" onclick="sTab(\'apuracao\',this)"><i class="ti ti-chart-bar"></i> ICMS</button>'+
+      '<button class="tab" onclick="sTab(\'conferencia\',this)"><i class="ti ti-scale"></i> Conferência</button>'+
       '<button class="tab" onclick="sTab(\'piscofins\',this)"><i class="ti ti-file-spreadsheet"></i> PIS/COFINS</button>'+
       '<button class="tab" onclick="sTab(\'depreciacao\',this)"><i class="ti ti-building-warehouse"></i> Depreciação</button>'+
-      '<button class="tab" onclick="sTab(\'conferencia\',this)"><i class="ti ti-scale"></i> Conferência</button>'+
+      '<button class="tab" onclick="sTab(\'notas\',this)"><i class="ti ti-file-invoice"></i> Notas Tomadas</button>'+
       (p.canEdit?'<button class="tab" onclick="sTab(\'empresas\',this)"><i class="ti ti-building"></i> Empresas</button>':'')+
       (ME.isAdmin?'<button class="tab" onclick="sTab(\'usuarios\',this)"><i class="ti ti-users"></i> Usuários</button>':'')+
     '</div>'+
     '<div class="pane active" id="pane-apuracao">'+paneApuracao()+'</div>'+
+    '<div class="pane" id="pane-conferencia">'+paneConferencia()+'</div>'+
     '<div class="pane" id="pane-piscofins">'+panePisCofins()+'</div>'+
     '<div class="pane" id="pane-depreciacao">'+paneDepreciacao()+'</div>'+
-    '<div class="pane" id="pane-conferencia">'+paneConferencia()+'</div>'+
+    '<div class="pane" id="pane-notas">'+paneNotas()+'</div>'+
     (p.canEdit?'<div class="pane" id="pane-empresas">'+paneEmpresas()+'</div>':'')+
     (ME.isAdmin?'<div class="pane" id="pane-usuarios">'+paneUsuarios()+'</div>':'');
-  setupDrop();setupDropPC();setupDropDP();setupDropCF();onEmpresasChanged();
+  setupDrop();setupDropPC();setupDropDP();setupDropCF();setupDropNT();onEmpresasChanged();
   if(ME.isAdmin)carregarUsuarios();
 }
 function boot(){
@@ -722,6 +724,7 @@ function sTab(id,el){
   if(id==='piscofins'){setupDropPC();renderPreviewPC();}
   if(id==='depreciacao'){setupDropDP();renderPreviewDP();}
   if(id==='conferencia'){setupDropCF();cfRender();}
+  if(id==='notas'){setupDropNT();ntRender();}
 }
 
 /* ══════════════════ APURAÇÃO ══════════════════ */
@@ -3424,6 +3427,311 @@ function cfBaixarExcel(){
     return wb.xlsx.writeBuffer();
   }).then(function(buf){
     var nome='CONFERENCIA_FISCAL_'+c.sigla+(c.mesano?'_'+c.mesano.replace('/','_'):'')+'.xlsx';
+    return saveFile(nome,new Uint8Array(buf)).then(function(){st.textContent='Excel gerado: '+nome;st.className='status-msg ok';});
+  }).catch(function(err){st.textContent='Não consegui gerar o Excel: '+(err.message||err);st.className='status-msg err';});
+}
+
+/* ══════════════════ NOTAS TOMADAS (Prefeitura x Contabilidade) ══════════════════ */
+var NT={pref:null,cont:null,avisos:[],res:null,soDiv:false};
+var NT_TOL=0.01;
+var NT_STATUS=['Diferença de valor','Só na Prefeitura','Possível correspondência','Só na Contabilidade','OK'];
+function ntNorm(s){return String(s==null?'':s).normalize('NFD').replace(/[̀-ͯ]/g,'').toUpperCase().replace(/\s+/g,' ').trim();}
+function ntBRL(s){s=String(s==null?'':s).replace(/R\$/g,'').replace(/\s/g,'');if(!s)return 0;return parseFloat(s.replace(/\./g,'').replace(',','.'))||0;}
+function ntR2(v){return Math.round((Number(v)||0)*100)/100;}
+
+/* Relatório de serviços tomados da Prefeitura (PDF). Lê pela posição das colunas do cabeçalho,
+   funciona com página normal ou girada e com células quebradas em várias linhas. */
+var NT_COLS={'COMPETENCIA':'comp','ORIGEM':'origem','DECLARACAO':'decl','NFS':'nf','ATIVIDADE':'ativ','VALOR DO SERVICO':'valor',
+  'BASE DE CALCULO':'base','ALIQUOTA':'aliq','ISSQN':'iss','SITUACAO':'sit','CPF/CNPJ PRESTADOR':'cnpj','ESCRITURACAO':'escr',
+  'CONDICAO':'cond','LANCAMENTO':'lanc','APURADO':'apur','RECOLHIDO':'rec','DATA DE INSERCAO':'dtins'};
+function ntParsePrefPaginas(paginas){
+  var out={linhas:[],cnpjTomador:'',razao:'',competencia:''},cols=null,eixo=null;
+  paginas.forEach(function(items){
+    items=items.filter(function(it){return it.str&&it.str.trim();});
+    var heads=items.filter(function(it){return NT_COLS[ntNorm(it.str)];});
+    if(heads.length>=5){
+      var h0=heads[0],h1=heads[heads.length-1];
+      /* eixo das colunas = coordenada que varia entre os títulos do cabeçalho */
+      eixo=Math.abs(h0.a-h1.a)>Math.abs(h0.b-h1.b)?'a':'b';
+      var lin=eixo==='a'?'b':'a';
+      cols={eixo:eixo,lin:lin,hRow:h0[lin],lista:heads.map(function(h){return{k:NT_COLS[ntNorm(h.str)],c:h[eixo]};}).sort(function(x,y){return x.c-y.c;})};
+    }
+    /* cabeçalho do relatório: CNPJ e razão social do tomador */
+    items.forEach(function(it,i){
+      var s=ntNorm(it.str);
+      if(!eixo)return;
+      if(s==='CNPJ/CPF:'&&!out.cnpjTomador){var v=ntVizinho(items,it,eixo);if(v)out.cnpjTomador=v.replace(/\D/g,'');}
+      if(s==='RAZAO SOCIAL:'&&!out.razao){var r=ntVizinho(items,it,eixo);if(r)out.razao=r;}
+    });
+    if(!cols)return;
+    var E=cols.eixo,L=cols.lin;
+    var colDe=function(it){var best=null,d=1e9;cols.lista.forEach(function(c){var dd=Math.abs(c.c-it[E]);if(dd<d){d=dd;best=c;}});return d<=25?best.k:null;};
+    var corpo=items.filter(function(it){return Math.abs(it[L]-cols.hRow)>2&&!NT_COLS[ntNorm(it.str)];});
+    var ancoras=corpo.filter(function(it){return colDe(it)==='comp'&&/^\d{2}\/\d{4}$/.test(it.str.trim());});
+    if(!ancoras.length)return;
+    var desce=(ancoras[0][L]-cols.hRow)>0?1:-1; /* sentido em que as linhas crescem */
+    ancoras.sort(function(x,y){return desce*(x[L]-y[L]);});
+    var rows=ancoras.map(function(a){return{pos:a[L],cel:{}};});
+    corpo.forEach(function(it){
+      if(desce*(it[L]-rows[0].pos)<-2)return; /* acima da primeira linha (cabeçalho da empresa) */
+      var k=colDe(it);if(!k)return;
+      var r=null;for(var i=rows.length-1;i>=0;i--){if(desce*(it[L]-rows[i].pos)>=-2){r=rows[i];break;}}
+      if(!r)return;
+      (r.cel[k]=r.cel[k]||[]).push({s:it.str.trim(),p:it[L]});
+    });
+    rows.forEach(function(r){
+      var g=function(k,sep){var a=r.cel[k]||[];a.sort(function(x,y){return desce*(x.p-y.p);});return a.map(function(x){return x.s;}).join(sep==null?' ':sep).trim();};
+      var nf=g('nf').replace(/\D/g,'');
+      if(!nf)return;
+      out.linhas.push({comp:g('comp'),origem:g('origem','').replace(/o(?=Tomador)/,'o ').replace(/([a-zç])(Tomador|ADN)/g,'$1 $2').replace(/Tomador(ADN)/,'Tomador $1'),
+        nf:parseInt(nf,10),ativ:g('ativ',''),valor:ntBRL(g('valor')),cnpj:g('cnpj').replace(/\D/g,''),sit:g('sit'),
+        situacao:g('escr'),cond:g('cond'),dtins:g('dtins').slice(0,10)});
+      if(!out.competencia)out.competencia=g('comp');
+    });
+  });
+  return out;
+}
+function ntVizinho(items,ref,eixo){
+  /* texto à direita do rótulo, na mesma linha (página normal ou girada) */
+  var lin=eixo==='a'?'b':'a';
+  var c=items.filter(function(it){return it!==ref&&Math.abs(it[lin]-ref[lin])<2&&it[eixo]>ref[eixo];});
+  c.sort(function(x,y){return x[eixo]-y[eixo];});
+  return c[0]?c[0].str.trim():'';
+}
+
+/* Relatório "Lançamentos Contábeis" do Sankhya (.xls/.xlsx) */
+function ntLerContabil(aoa){
+  var hi=-1,cab=null;
+  for(var i=0;i<Math.min(aoa.length,30);i++){var r=(aoa[i]||[]).map(ntNorm);if(r.indexOf('NUM. DOCUMENTO')>=0&&r.indexOf('VALOR DEBITO')>=0){hi=i;cab=r;break;}}
+  if(hi<0)return null;
+  var ix=function(n){return cab.indexOf(n);};
+  var C={doc:ix('NUM. DOCUMENTO'),deb:ix('VALOR DEBITO'),cred:ix('VALOR CREDITO'),comp:ix('COMPLEMENTO'),tipo:ix('TIP. LANCAMENTO'),
+    data:ix('DATA MOVIMENTO'),conta:ix('CONTA CONTABIL'),desc:ix('DESCRICAO (PLANO DE CONTAS)'),parc:ix('COD. PARCEIRO'),unico:ix('NRO. UNICO'),lote:ix('NUM. LOTE')};
+  var docs={},ordem=[];
+  for(var j=hi+1;j<aoa.length;j++){
+    var r=aoa[j]||[],nd=r[C.doc];
+    if(nd===null||nd===undefined||nd==='')continue;
+    var nf=parseInt(String(nd).replace(/\D/g,''),10);if(isNaN(nf))continue;
+    var d=docs[nf];if(!d){d=docs[nf]={nf:nf,valor:0,contas:[],datas:[],fornecedor:'',parceiro:'',unico:'',lote:''};ordem.push(nf);}
+    var comp=String(r[C.comp]||''),m=comp.match(/NF\S*\.?\s*\d+\s*-\s*(.+)$/i);
+    d.fornecedor=m?m[1].trim():comp;d.parceiro=r[C.parc]||'';d.unico=r[C.unico]||'';d.lote=r[C.lote]||'';
+    var deb=ntR2(r[C.deb]),tipo=ntNorm(r[C.tipo]);
+    if(tipo.charAt(0)==='D'||(!tipo&&deb)){d.valor=ntR2(d.valor+deb);var ct=String(r[C.conta]||'')+' '+String(r[C.desc]||'');if(d.contas.indexOf(ct)<0)d.contas.push(ct);}
+    var dt=r[C.data],ds='';
+    if(Object.prototype.toString.call(dt)==='[object Date]')ds=('0'+dt.getDate()).slice(-2)+'/'+('0'+(dt.getMonth()+1)).slice(-2)+'/'+dt.getFullYear();
+    else if(typeof dt==='number'){var o=new Date(Math.round((dt-25569)*864e5));ds=('0'+o.getUTCDate()).slice(-2)+'/'+('0'+(o.getUTCMonth()+1)).slice(-2)+'/'+o.getUTCFullYear();}
+    else if(dt)ds=String(dt).slice(0,10);
+    if(ds&&d.datas.indexOf(ds)<0)d.datas.push(ds);
+  }
+  return{docs:docs,ordem:ordem};
+}
+
+function ntChaves(n){var s=String(n),k=[n];if(s.length>=8&&s.slice(0,2)==='20')k.push(parseInt(s.slice(4),10));return k;}
+function ntConciliar(pref,cont){
+  var usados={},idx={},linhas=[],pend=[];
+  cont.ordem.forEach(function(nf){ntChaves(nf).forEach(function(k){if(!(k in idx))idx[k]=nf;});});
+  pref.linhas.forEach(function(p){
+    var nc=idx[p.nf];
+    if(nc!==undefined&&!usados[nc]){usados[nc]=1;linhas.push({t:'num',p:p,c:cont.docs[nc]});}else pend.push(p);
+  });
+  pend.forEach(function(p){
+    var cand=cont.ordem.filter(function(nf){return!usados[nf]&&Math.abs(cont.docs[nf].valor-p.valor)<=NT_TOL;});
+    if(cand.length===1){usados[cand[0]]=1;linhas.push({t:'valor',p:p,c:cont.docs[cand[0]]});}
+    else linhas.push({t:'so_pref',p:p,c:null});
+  });
+  cont.ordem.forEach(function(nf){if(!usados[nf])linhas.push({t:'so_cont',p:null,c:cont.docs[nf]});});
+  var res=linhas.map(function(l){
+    var p=l.p,c=l.c,vp=p?p.valor:null,vc=c?c.valor:null,st,obs='';
+    if(l.t==='so_pref'){st='Só na Prefeitura';obs='Nota declarada na Prefeitura sem lançamento contábil';}
+    else if(l.t==='so_cont'){st='Só na Contabilidade';obs='Nota lançada que não consta no relatório da Prefeitura';}
+    else{
+      var igual=Math.abs(vp-vc)<=NT_TOL;
+      st=igual?(l.t==='valor'?'Possível correspondência':'OK'):'Diferença de valor';
+      if(l.t==='valor')obs='Casada só pelo valor: NF Prefeitura '+p.nf+' x NF Contábil '+c.nf;
+      if(!igual)obs='Valor da nota diferente entre Prefeitura e Contabilidade';
+    }
+    return{status:st,nfPref:p?p.nf:null,nfCont:c?c.nf:null,fornecedor:c?c.fornecedor:'',cnpj:p?p.cnpj:'',dataLanc:c?c.datas.join(', '):'',
+      vPref:vp,vCont:vc,dif:ntR2((vc||0)-(vp||0)),dtIns:p?p.dtins:'',obs:obs};
+  });
+  res.sort(function(a,b){return(NT_STATUS.indexOf(a.status)-NT_STATUS.indexOf(b.status))||((a.nfPref||a.nfCont||0)-(b.nfPref||b.nfCont||0));});
+  var resumo={};NT_STATUS.forEach(function(s){resumo[s]={n:0,vp:0,vc:0};});
+  res.forEach(function(r){var x=resumo[r.status];x.n++;x.vp=ntR2(x.vp+(r.vPref||0));x.vc=ntR2(x.vc+(r.vCont||0));});
+  return{linhas:res,resumo:resumo};
+}
+
+function ntSetRow(row,arr){for(var i=0;i<arr.length;i++){if(arr[i]!==null&&arr[i]!==undefined&&arr[i]!=='')row.getCell(i+1).value=arr[i];}}
+function ntFmtCnpj(c){c=String(c||'').replace(/\D/g,'');return c.length===14?c.replace(/^(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})$/,'$1.$2.$3/$4-$5'):c;}
+function ntMontarWorkbook(ExcelJS,ctx){
+  var res=ctx.res,wb=new ExcelJS.Workbook(),FMT='#,##0.00;(#,##0.00);"-"';
+  var HEAD={type:'pattern',pattern:'solid',fgColor:{argb:'FF000000'}},HFONT={name:'Arial',color:{argb:'FF0AE18C'},bold:true};
+  var FONT={name:'Arial',size:10};
+  var estiloCab=function(row){row.height=30;row.eachCell(function(c){c.fill=HEAD;c.font=HFONT;c.alignment={vertical:'middle',horizontal:'center',wrapText:true};});};
+  var COR={'OK':['FFC9F7E2','FF00682F'],'Diferença de valor':['FFFFE5E5','FFA32D2D'],'Só na Prefeitura':['FFFFE5E5','FFA32D2D'],
+    'Só na Contabilidade':['FFFFF1D6','FF854F0B'],'Possível correspondência':['FFE6F1FB','FF185FA5']};
+  var rs=wb.addWorksheet('Resumo');
+  /* Conciliação */
+  var ws=wb.addWorksheet('Conciliação',{views:[{state:'frozen',ySplit:4}]});
+  ws.getCell('A1').value='Confronto de Notas Tomadas – Prefeitura x Contabilidade'+(ctx.empresa?' – '+ctx.empresa:'')+(ctx.competencia?' – '+ctx.competencia:'');
+  ws.getCell('A1').font={name:'Arial',bold:true,size:13};
+  ws.getCell('A2').value='Prefeitura: '+(ctx.arqPref||'')+'   |   Contabilidade: '+(ctx.arqCont||'');ws.getCell('A2').font={name:'Arial',size:9,color:{argb:'FF888888'}};
+  var H=['Status','NF Prefeitura','NF Contábil','Fornecedor (Contábil)','CNPJ Prestador','Data Lançamento','Data Inserção Pref.','Valor Prefeitura','Valor Contábil','Diferença (Contábil − Pref.)','Observação'];
+  estiloCab(ws.getRow(4));H.forEach(function(h,i){ws.getRow(4).getCell(i+1).value=h;});estiloCab(ws.getRow(4));
+  var R0=5;
+  res.linhas.forEach(function(l,i){
+    var r=R0+i,row=ws.getRow(r);
+    ntSetRow(row,[l.status,l.nfPref,l.nfCont,l.fornecedor,ntFmtCnpj(l.cnpj),l.dataLanc,l.dtIns,l.vPref,l.vCont,{formula:'N(I'+r+')-N(H'+r+')',result:l.dif},l.obs]);
+    var cor=COR[l.status];
+    row.eachCell({includeEmpty:true},function(c,col){if(col>11)return;c.font=FONT;c.fill={type:'pattern',pattern:'solid',fgColor:{argb:cor[0]}};c.border={bottom:{style:'thin',color:{argb:'FFE5E5E5'}}};});
+    row.getCell(1).font={name:'Arial',size:10,bold:true,color:{argb:cor[1]}};
+    [8,9,10].forEach(function(c){row.getCell(c).numFmt=FMT;});
+    row.getCell(11).alignment={wrapText:true,vertical:'top'};
+  });
+  var RN=R0+res.linhas.length-1,RT=RN+1;
+  ws.getCell('A'+RT).value='TOTAL';
+  ['H','I','J'].forEach(function(L){ws.getCell(L+RT).value={formula:'SUM('+L+R0+':'+L+RN+')'};ws.getCell(L+RT).numFmt=FMT;});
+  ws.getRow(RT).eachCell(function(c){c.font={name:'Arial',bold:true};c.border={top:{style:'thin'}};});
+  [24,12,13,40,19,14,14,15,15,16,55].forEach(function(w,i){ws.getColumn(i+1).width=w;});
+  ws.autoFilter={from:{row:4,column:1},to:{row:4,column:11}};
+  /* Resumo */
+  rs.getCell('A1').value='Resumo do confronto de notas';rs.getCell('A1').font={name:'Arial',bold:true,size:13};
+  ntSetRow(rs.getRow(3),['Status','Qtde','Valor Prefeitura','Valor Contábil','Diferença']);estiloCab(rs.getRow(3));
+  var rng=function(L){return"'Conciliação'!$"+L+"$"+R0+":$"+L+"$"+RN;};
+  NT_STATUS.forEach(function(s,i){
+    var r=4+i,x=res.resumo[s];
+    ntSetRow(rs.getRow(r),[s,{formula:'COUNTIF('+rng('A')+',A'+r+')',result:x.n},{formula:'SUMIF('+rng('A')+',A'+r+','+rng('H')+')',result:x.vp},
+      {formula:'SUMIF('+rng('A')+',A'+r+','+rng('I')+')',result:x.vc},{formula:'D'+r+'-C'+r,result:ntR2(x.vc-x.vp)}]);
+    rs.getRow(r).eachCell(function(c){c.font=FONT;});
+    rs.getCell('A'+r).fill={type:'pattern',pattern:'solid',fgColor:{argb:COR[s][0]}};rs.getCell('A'+r).font={name:'Arial',size:10,bold:true,color:{argb:COR[s][1]}};
+    ['C','D','E'].forEach(function(L){rs.getCell(L+r).numFmt=FMT;});
+  });
+  var tr=4+NT_STATUS.length;
+  rs.getCell('A'+tr).value='TOTAL';
+  ['B','C','D','E'].forEach(function(L){rs.getCell(L+tr).value={formula:'SUM('+L+'4:'+L+(tr-1)+')'};if(L!=='B')rs.getCell(L+tr).numFmt=FMT;});
+  rs.getRow(tr).eachCell(function(c){c.font={name:'Arial',bold:true};c.border={top:{style:'thin'}};});
+  ['Como ler:','• Casamento pelo número da NF; números com prefixo de ano (ex.: 2026000037) são comparados como 37.',
+   '• "Possível correspondência" = mesmo valor com número diferente – confirmar manualmente.',
+   '• Valor contábil = valor da nota lançado na despesa (soma dos débitos do documento).'].forEach(function(t,i){var c=rs.getCell('A'+(tr+2+i));c.value=t;c.font={name:'Arial',size:10,bold:i===0};});
+  [26,8,16,16,14].forEach(function(w,i){rs.getColumn(i+1).width=w;});
+  /* bases */
+  var bp=wb.addWorksheet('Prefeitura');
+  ntSetRow(bp.getRow(1),['Competência','Origem','NF','CNPJ Prestador','Atividade','Valor Serviço','Situação','Condição','Data Inserção']);estiloCab(bp.getRow(1));
+  ctx.pref.linhas.forEach(function(p,i){var row=bp.getRow(2+i);ntSetRow(row,[p.comp,p.origem,p.nf,ntFmtCnpj(p.cnpj),p.ativ,p.valor,p.situacao,p.cond,p.dtins]);row.eachCell(function(c){c.font=FONT;});row.getCell(6).numFmt=FMT;});
+  [12,24,10,19,16,14,10,12,13].forEach(function(w,i){bp.getColumn(i+1).width=w;});
+  var bc=wb.addWorksheet('Contábil');
+  ntSetRow(bc.getRow(1),['NF','Fornecedor','Valor','Data Lançamento','Conta(s) Débito','Cód. Parceiro','Nro. Único','Lote']);estiloCab(bc.getRow(1));
+  ctx.cont.ordem.forEach(function(nf,i){var d=ctx.cont.docs[nf],row=bc.getRow(2+i);ntSetRow(row,[d.nf,d.fornecedor,d.valor,d.datas.join(', '),d.contas.join(' | '),d.parceiro,d.unico,d.lote]);row.eachCell(function(c){c.font=FONT;});row.getCell(3).numFmt=FMT;});
+  [12,44,14,14,44,12,11,8].forEach(function(w,i){bc.getColumn(i+1).width=w;});
+  wb.calcProperties={fullCalcOnLoad:true};
+  return wb;
+}
+
+/* ── tela ── */
+function paneNotas(){
+  return '<div class="step-label">1 — Relatório da Prefeitura e lançamentos contábeis</div><div class="divider"></div>'+
+  '<div class="card">'+
+    '<div class="drop" id="drop-nt" onclick="document.getElementById(\'nt-in\').click()">'+
+      '<i class="ti ti-file-invoice" style="font-size:32px;color:#0AE18C;display:block;margin-bottom:6px"></i>'+
+      '<div class="drop-label">Clique ou arraste o <strong>PDF de serviços tomados da Prefeitura</strong> e a planilha de <strong>Lançamentos Contábeis</strong> do Sankhya (.xls/.xlsx)</div>'+
+      '<div class="drop-name" id="drop-name-nt"></div>'+
+    '</div>'+
+    '<input type="file" id="nt-in" accept=".xlsx,.xls,.pdf" multiple style="display:none">'+
+    '<div id="nt-arqs" style="margin-top:8px"></div>'+
+  '</div>'+
+  '<div class="step-label">2 — Confronto das notas</div><div class="divider"></div>'+
+  '<div id="nt-res"><div class="card" style="font-size:12px;color:#888;font-style:italic">Carregue os dois arquivos para ver o confronto.</div></div>'+
+  '<button class="btn btn-primary btn-full" id="btn-nt" disabled onclick="ntBaixarExcel()" style="margin-top:.25rem"><i class="ti ti-download"></i> Baixar Excel do confronto</button>'+
+  '<div class="status-msg" id="nt-st"></div>';
+}
+function setupDropNT(){
+  var drop=document.getElementById('drop-nt'),inp=document.getElementById('nt-in');
+  if(!drop||!inp||drop.getAttribute('data-ok'))return;
+  drop.setAttribute('data-ok','1');
+  ['dragenter','dragover'].forEach(function(ev){drop.addEventListener(ev,function(e){e.preventDefault();drop.classList.add('over');});});
+  drop.addEventListener('dragleave',function(e){e.preventDefault();drop.classList.remove('over');});
+  drop.addEventListener('drop',function(e){e.preventDefault();drop.classList.remove('over');var fs=e.dataTransfer&&e.dataTransfer.files;if(fs&&fs.length)ntCarregar(fs);});
+  inp.addEventListener('change',function(){if(inp.files&&inp.files.length)ntCarregar(inp.files);inp.value='';});
+}
+function ntItensPdf(file){
+  return file.arrayBuffer().then(function(buf){return pdfjsLib.getDocument({data:new Uint8Array(buf)}).promise;}).then(function(pdf){
+    var arr=[];for(var i=1;i<=pdf.numPages;i++)arr.push(pdf.getPage(i));
+    return Promise.all(arr).then(function(pl){return Promise.all(pl.map(function(p){return p.getTextContent();}));});
+  }).then(function(cs){return cs.map(function(c){return c.items.map(function(it){return{str:it.str,a:it.transform[4],b:it.transform[5]};});});});
+}
+function ntCarregar(fileList){
+  var files=Array.prototype.slice.call(fileList);
+  var dn=document.getElementById('drop-name-nt');dn.style.display='block';dn.textContent='Lendo '+files.length+' arquivo(s)...';
+  var avisos=[];
+  Promise.all(files.map(function(f){
+    if(/\.pdf$/i.test(f.name)){
+      return ntItensPdf(f).then(function(pgs){
+        var p=ntParsePrefPaginas(pgs);
+        if(!p.linhas.length){avisos.push(f.name+': não achei as notas (esperava o relatório de serviços tomados da Prefeitura).');return;}
+        p.arquivo=f.name;NT.pref=p;
+      }).catch(function(err){avisos.push(f.name+': '+(err.message||err));});
+    }
+    if(/\.xlsx?$/i.test(f.name)){
+      return f.arrayBuffer().then(function(buf){
+        var wb=XLSX.read(new Uint8Array(buf),{type:'array',cellDates:true});
+        var achou=false;
+        wb.SheetNames.forEach(function(n){
+          if(achou)return;
+          var c=ntLerContabil(XLSX.utils.sheet_to_json(wb.Sheets[n],{header:1,defval:null,raw:true}));
+          if(c&&c.ordem.length){c.arquivo=f.name;NT.cont=c;achou=true;}
+        });
+        if(!achou)avisos.push(f.name+': não reconheci (esperava o relatório Lançamentos Contábeis com Núm. Documento, Valor Débito...).');
+      }).catch(function(err){avisos.push(f.name+': '+(err.message||err));});
+    }
+    avisos.push(f.name+': formato não aceito (use .pdf, .xls ou .xlsx).');
+    return Promise.resolve();
+  })).then(function(){
+    dn.textContent='Arquivos carregados.';
+    document.getElementById('drop-nt').classList.add('done');
+    NT.avisos=avisos;ntRender();
+  });
+}
+function ntLimpar(q){if(q==='pref')NT.pref=null;if(q==='cont')NT.cont=null;NT.avisos=[];
+  if(!NT.pref&&!NT.cont){var d=document.getElementById('drop-nt');if(d)d.classList.remove('done');var n=document.getElementById('drop-name-nt');if(n){n.textContent='';n.style.display='none';}}
+  ntRender();}
+function ntEmpresaNome(){
+  if(!NT.pref)return'';
+  var m=(typeof matchEmpresaByCnpj==='function')&&NT.pref.cnpjTomador?matchEmpresaByCnpj(NT.pref.cnpjTomador):null;
+  return(m&&db.empresas[m.key]&&db.empresas[m.key].nome)||NT.pref.razao||'';
+}
+function ntRender(){
+  var arqs=document.getElementById('nt-arqs'),out=document.getElementById('nt-res'),btn=document.getElementById('btn-nt');
+  if(!arqs)return;
+  var item=function(ic,txt,q){return'<div style="display:flex;align-items:center;gap:6px;font-size:12px;padding:2px 0"><i class="ti '+ic+'" style="color:#0AE18C"></i><span style="flex:1">'+txt+'</span><button class="btn btn-secondary btn-sm" onclick="ntLimpar(\''+q+'\')" title="Remover"><i class="ti ti-x"></i></button></div>';};
+  var h='';
+  if(NT.pref)h+=item('ti-file-type-pdf','<strong>Prefeitura:</strong> '+esc(NT.pref.arquivo)+' — '+esc(NT.pref.razao||'')+(NT.pref.competencia?' — '+esc(NT.pref.competencia):'')+' — '+NT.pref.linhas.length+' notas','pref');
+  if(NT.cont)h+=item('ti-file-spreadsheet','<strong>Contabilidade:</strong> '+esc(NT.cont.arquivo)+' — '+NT.cont.ordem.length+' notas','cont');
+  arqs.innerHTML=((NT.avisos&&NT.avisos.length)?'<div class="alert alert-warn"><i class="ti ti-alert-triangle"></i><span>'+NT.avisos.map(esc).join('<br>')+'</span></div>':'')+h;
+  if(!NT.pref||!NT.cont){NT.res=null;btn.disabled=true;
+    out.innerHTML='<div class="card" style="font-size:12px;color:#888;font-style:italic">'+(!NT.pref&&!NT.cont?'Carregue os dois arquivos para ver o confronto.':'Falta '+(!NT.pref?'o PDF da Prefeitura.':'a planilha de Lançamentos Contábeis.'))+'</div>';return;}
+  var res=NT.res=ntConciliar(NT.pref,NT.cont);btn.disabled=false;
+  var rs=res.resumo,fm=function(v){return v===null||v===undefined?'':(Math.abs(v)<NT_TOL?'-':(v<0?'('+_fmtBR(-v)+')':_fmtBR(v)));};
+  var chip=function(s,cls){var x=rs[s];return'<div class="cf-chip '+(x.n?cls:'good')+'"><div class="cf-n">'+x.n+'</div><div class="cf-l">'+s+'</div><div class="cf-d">'+(x.n?'R$ '+_fmtBR(Math.max(x.vp,x.vc)):'')+'</div></div>';};
+  var html='<div class="card"><div class="cf-chips">'+
+    '<div class="cf-chip good"><div class="cf-n">'+rs['OK'].n+'</div><div class="cf-l">Notas OK</div><div class="cf-d">R$ '+_fmtBR(rs['OK'].vp)+'</div></div>'+
+    chip('Diferença de valor','bad')+chip('Só na Prefeitura','bad')+chip('Só na Contabilidade','warn')+chip('Possível correspondência','info')+
+  '</div><label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:10px"><input type="checkbox" '+(NT.soDiv?'checked':'')+' onchange="NT.soDiv=this.checked;ntRender()"> Mostrar só o que precisa de atenção</label></div>';
+  var cls={'OK':'cf-ok','Diferença de valor':'cf-bad','Só na Prefeitura':'cf-bad','Só na Contabilidade':'cf-warn','Possível correspondência':'cf-info'};
+  var ls=res.linhas.filter(function(l){return!NT.soDiv||l.status!=='OK';});
+  html+='<div class="preview-wrap card" style="padding:.5rem"><table class="preview-table cf-tab"><tr>'+
+    ['NF Pref.','NF Contábil','Fornecedor','CNPJ Prestador','Data Lanç.','Valor Prefeitura','Valor Contábil','Diferença','Status','Observação'].map(function(x){return'<th>'+x+'</th>';}).join('')+'</tr>'+
+    ls.map(function(l){return'<tr><td>'+(l.nfPref||'')+'</td><td>'+(l.nfCont||'')+'</td><td title="'+esc(l.fornecedor)+'">'+esc(String(l.fornecedor).slice(0,34))+'</td><td>'+esc(ntFmtCnpj(l.cnpj))+'</td><td>'+esc(l.dataLanc)+'</td>'+
+      '<td class="n">'+fm(l.vPref)+'</td><td class="n">'+fm(l.vCont)+'</td><td class="n">'+fm(l.dif)+'</td><td><span class="cf-st '+cls[l.status]+'">'+l.status+'</span></td><td style="font-family:inherit">'+esc(l.obs)+'</td></tr>';}).join('')+
+    (ls.length?'':'<tr><td colspan="10" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+'</table></div>';
+  out.innerHTML=html;
+}
+function ntBaixarExcel(){
+  var st=document.getElementById('nt-st');
+  if(!NT.res)return;
+  st.textContent='Gerando Excel…';st.className='status-msg';
+  var emp=ntEmpresaNome(),comp=NT.pref.competencia||'';
+  carregarExcelJS().then(function(ExcelJS){
+    return ntMontarWorkbook(ExcelJS,{res:NT.res,pref:NT.pref,cont:NT.cont,empresa:emp,competencia:comp,arqPref:NT.pref.arquivo,arqCont:NT.cont.arquivo}).xlsx.writeBuffer();
+  }).then(function(buf){
+    var nome='CONFRONTO_NOTAS_TOMADAS'+(emp?'_'+ntNorm(emp).split(' ')[0].replace(/[^A-Z0-9]/g,''):'')+(comp?'_'+comp.replace('/','_'):'')+'.xlsx';
     return saveFile(nome,new Uint8Array(buf)).then(function(){st.textContent='Excel gerado: '+nome;st.className='status-msg ok';});
   }).catch(function(err){st.textContent='Não consegui gerar o Excel: '+(err.message||err);st.className='status-msg err';});
 }
