@@ -92,6 +92,12 @@ h2{font-size:18px;font-weight:700;margin-bottom:4px}
 .preview-table td{padding:3px 6px;border:0.5px solid #EDEDED;font-family:monospace;font-size:10px;color:#333;white-space:nowrap}
 .preview-table tr:nth-child(odd) td{background:#fff}
 .preview-table tr:nth-child(even) td{background:#F8FAF9}
+.preview-table th{position:relative}
+.col-rz{position:absolute;top:0;right:-3px;width:7px;height:100%;cursor:col-resize;z-index:2;user-select:none}
+.col-rz:hover,.col-rz.on{background:rgba(10,225,140,.55)}
+.preview-table.rz-fixed{table-layout:fixed;width:auto}
+.preview-table.rz-fixed th,.preview-table.rz-fixed td{overflow:hidden;text-overflow:ellipsis}
+body.rz-drag{cursor:col-resize;user-select:none}
 .status-msg{font-size:12px;text-align:center;margin-top:.5rem;min-height:16px;font-weight:500}
 .status-msg.ok{color:#00BF63}.status-msg.err{color:#FF3131}
 .sep{border:none;border-top:0.5px solid #EDEDED;margin:.75rem 0}
@@ -3735,6 +3741,55 @@ function ntBaixarExcel(){
     return saveFile(nome,new Uint8Array(buf)).then(function(){st.textContent='Excel gerado: '+nome;st.className='status-msg ok';});
   }).catch(function(err){st.textContent='Não consegui gerar o Excel: '+(err.message||err);st.className='status-msg err';});
 }
+
+
+/* ══════════════════ COLUNAS COM LARGURA AJUSTÁVEL (todas as tabelas de prévia) ══════════════════
+   Arraste a borda direita do título da coluna. Duplo clique na borda volta a tabela ao tamanho automático.
+   A largura fica guardada neste navegador para a próxima vez que a mesma tabela aparecer. */
+var RZ_KEY='apuracoes-colunas';
+function rzLer(){try{return JSON.parse(localStorage.getItem(RZ_KEY)||'{}');}catch(e){return{};}}
+function rzGravar(o){try{localStorage.setItem(RZ_KEY,JSON.stringify(o));}catch(e){}}
+function rzThs(tb){var r=tb.rows&&tb.rows[0];return r?Array.prototype.filter.call(r.cells,function(c){return c.tagName==='TH';}):[];}
+function rzChave(tb,ths){return ths.map(function(t){return t.textContent.trim();}).join('|');}
+function rzAplicar(tb,ws){
+  var ths=rzThs(tb),tot=0;
+  ths.forEach(function(th,i){var w=ws[i]||th.getBoundingClientRect().width;th.style.width=w+'px';tot+=w;});
+  tb.style.width=tot+'px';tb.classList.add('rz-fixed');
+}
+function rzLigar(tb){
+  if(tb.getAttribute('data-rz'))return;
+  var ths=rzThs(tb);if(!ths.length)return;
+  tb.setAttribute('data-rz','1');
+  var chave=rzChave(tb,ths),salvo=rzLer()[chave];
+  if(salvo&&salvo.length===ths.length)rzAplicar(tb,salvo);
+  ths.forEach(function(th,i){
+    var h=document.createElement('span');h.className='col-rz';h.title='Arraste para ajustar a largura (duplo clique: automático)';
+    h.addEventListener('mousedown',function(e){
+      e.preventDefault();e.stopPropagation();
+      if(!tb.classList.contains('rz-fixed'))rzAplicar(tb,rzThs(tb).map(function(t){return t.getBoundingClientRect().width;}));
+      var x0=e.clientX,w0=th.getBoundingClientRect().width,t0=parseFloat(tb.style.width)||tb.getBoundingClientRect().width;
+      h.classList.add('on');document.body.classList.add('rz-drag');
+      var mv=function(ev){var w=Math.max(30,w0+ev.clientX-x0);th.style.width=w+'px';tb.style.width=(t0+w-w0)+'px';};
+      var up=function(){document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);
+        h.classList.remove('on');document.body.classList.remove('rz-drag');
+        var o=rzLer();o[chave]=rzThs(tb).map(function(t){return Math.round(t.getBoundingClientRect().width);});rzGravar(o);};
+      document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);
+    });
+    h.addEventListener('dblclick',function(e){
+      e.preventDefault();e.stopPropagation();
+      var o=rzLer();delete o[chave];rzGravar(o);
+      tb.classList.remove('rz-fixed');tb.style.width='';rzThs(tb).forEach(function(t){t.style.width='';});
+    });
+    h.addEventListener('click',function(e){e.stopPropagation();});
+    th.appendChild(h);
+  });
+}
+function rzVarrer(){document.querySelectorAll('table.preview-table').forEach(rzLigar);}
+(function(){
+  var pend=false;
+  new MutationObserver(function(){if(pend)return;pend=true;requestAnimationFrame(function(){pend=false;rzVarrer();});})
+    .observe(document.body,{childList:true,subtree:true});
+})();
 
 boot();
 </script>
