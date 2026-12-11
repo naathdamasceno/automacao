@@ -3518,9 +3518,11 @@ function ntLerContabil(aoa){
     var r=aoa[j]||[],nd=r[C.doc];
     if(nd===null||nd===undefined||nd==='')continue;
     var nf=parseInt(String(nd).replace(/\D/g,''),10);if(isNaN(nf))continue;
-    var d=docs[nf];if(!d){d=docs[nf]={nf:nf,valor:0,contas:[],datas:[],fornecedor:'',parceiro:'',unico:'',lote:''};ordem.push(nf);}
-    var comp=String(r[C.comp]||''),m=comp.match(/NF\S*\.?\s*\d+\s*-\s*(.+)$/i);
-    d.fornecedor=m?m[1].trim():comp;d.parceiro=r[C.parc]||'';d.unico=r[C.unico]||'';d.lote=r[C.lote]||'';
+    var comp=String(r[C.comp]||''),m=comp.match(/NF\S*\.?\s*\d+\s*-\s*(.+)$/i),forn=m?m[1].trim():comp,parc=r[C.parc];
+    /* a mesma numeração (ex.: 2026000001) pode existir em fornecedores diferentes: a nota é número + fornecedor */
+    var chave=nf+'|'+(parc!==null&&parc!==undefined&&parc!==''?'P'+parc:'F'+ntNorm(forn));
+    var d=docs[chave];if(!d){d=docs[chave]={chave:chave,nf:nf,valor:0,contas:[],datas:[],fornecedor:'',parceiro:'',unico:'',lote:''};ordem.push(chave);}
+    d.fornecedor=forn;d.parceiro=parc||'';d.unico=r[C.unico]||'';d.lote=r[C.lote]||'';
     var deb=ntR2(r[C.deb]),tipo=ntNorm(r[C.tipo]);
     if(tipo.charAt(0)==='D'||(!tipo&&deb)){d.valor=ntR2(d.valor+deb);var ct=String(r[C.conta]||'')+' '+String(r[C.desc]||'');if(d.contas.indexOf(ct)<0)d.contas.push(ct);}
     var dt=r[C.data],ds='';
@@ -3534,18 +3536,33 @@ function ntLerContabil(aoa){
 
 function ntChaves(n){var s=String(n),k=[n];if(s.length>=8&&s.slice(0,2)==='20')k.push(parseInt(s.slice(4),10));return k;}
 function ntConciliar(pref,cont){
-  var usados={},idx={},linhas=[],pend=[];
-  cont.ordem.forEach(function(nf){ntChaves(nf).forEach(function(k){if(!(k in idx))idx[k]=nf;});});
+  var usados={},idx={},linhas=[],cnpjParc={};
+  cont.ordem.forEach(function(ch){ntChaves(cont.docs[ch].nf).forEach(function(k){(idx[k]=idx[k]||[]).push(ch);});});
+  var livres=function(nf){return(idx[nf]||[]).filter(function(ch){return!usados[ch];});};
+  var casar=function(p,ch,t,obs){usados[ch]=1;var c=cont.docs[ch];if(p.cnpj&&c.parceiro!=='')cnpjParc[p.cnpj]=c.parceiro;linhas.push({t:t,p:p,c:c,obs:obs||''});};
+  /* 1ª passada: mesmo número e mesmo valor */
+  var resto=[];
   pref.linhas.forEach(function(p){
-    var nc=idx[p.nf];
-    if(nc!==undefined&&!usados[nc]){usados[nc]=1;linhas.push({t:'num',p:p,c:cont.docs[nc]});}else pend.push(p);
+    var cand=livres(p.nf).filter(function(ch){return Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;});
+    if(cand.length)casar(p,cand[0],'num');else resto.push(p);
   });
+  /* 2ª passada: mesmo número, valor diferente. Com várias notas de mesmo número, fica a do mesmo fornecedor (pelo CNPJ já casado) ou a de valor mais próximo */
+  var pend=[];
+  resto.forEach(function(p){
+    var cand=livres(p.nf);
+    if(!cand.length){pend.push(p);return;}
+    var pc=cnpjParc[p.cnpj],mesmo=pc!==undefined?cand.filter(function(ch){return cont.docs[ch].parceiro===pc;}):[];
+    var lista=mesmo.length?mesmo:cand;
+    lista.sort(function(x,y){return Math.abs(cont.docs[x].valor-p.valor)-Math.abs(cont.docs[y].valor-p.valor);});
+    casar(p,lista[0],'num',cand.length>1&&!mesmo.length?'Há '+cand.length+' notas com o número '+p.nf+' na contabilidade (fornecedores diferentes); ficou a de valor mais próximo – conferir o fornecedor':'');
+  });
+  /* 3ª passada: só pelo valor */
   pend.forEach(function(p){
-    var cand=cont.ordem.filter(function(nf){return!usados[nf]&&Math.abs(cont.docs[nf].valor-p.valor)<=NT_TOL;});
-    if(cand.length===1){usados[cand[0]]=1;linhas.push({t:'valor',p:p,c:cont.docs[cand[0]]});}
+    var cand=cont.ordem.filter(function(ch){return!usados[ch]&&Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;});
+    if(cand.length===1)casar(p,cand[0],'valor');
     else linhas.push({t:'so_pref',p:p,c:null});
   });
-  cont.ordem.forEach(function(nf){if(!usados[nf])linhas.push({t:'so_cont',p:null,c:cont.docs[nf]});});
+  cont.ordem.forEach(function(ch){if(!usados[ch])linhas.push({t:'so_cont',p:null,c:cont.docs[ch]});});
   var res=linhas.map(function(l){
     var p=l.p,c=l.c,vp=p?p.valor:null,vc=c?c.valor:null,st,obs='';
     if(l.t==='so_pref'){st='Só na Prefeitura';obs='Nota declarada na Prefeitura sem lançamento contábil';}
@@ -3555,6 +3572,7 @@ function ntConciliar(pref,cont){
       st=igual?(l.t==='valor'?'Possível correspondência':'OK'):'Diferença de valor';
       if(l.t==='valor')obs='Casada só pelo valor: NF Prefeitura '+p.nf+' x NF Contábil '+c.nf;
       if(!igual)obs='Valor da nota diferente entre Prefeitura e Contabilidade';
+      if(l.obs)obs=(obs?obs+'. ':'')+l.obs;
     }
     return{status:st,nfPref:p?p.nf:null,nfCont:c?c.nf:null,fornecedor:c?c.fornecedor:'',cnpj:p?p.cnpj:'',dataLanc:c?c.datas.join(', '):'',
       vPref:vp,vCont:vc,dif:ntR2((vc||0)-(vp||0)),dtIns:p?p.dtins:'',obs:obs};
@@ -3625,7 +3643,7 @@ function ntMontarWorkbook(ExcelJS,ctx){
   [12,24,10,19,16,14,10,12,13].forEach(function(w,i){bp.getColumn(i+1).width=w;});
   var bc=wb.addWorksheet('Contábil');
   ntSetRow(bc.getRow(1),['NF','Fornecedor','Valor','Data Lançamento','Conta(s) Débito','Cód. Parceiro','Nro. Único','Lote']);estiloCab(bc.getRow(1));
-  ctx.cont.ordem.forEach(function(nf,i){var d=ctx.cont.docs[nf],row=bc.getRow(2+i);ntSetRow(row,[d.nf,d.fornecedor,d.valor,d.datas.join(', '),d.contas.join(' | '),d.parceiro,d.unico,d.lote]);row.eachCell(function(c){c.font=FONT;});row.getCell(3).numFmt=FMT;});
+  ctx.cont.ordem.forEach(function(ch,i){var d=ctx.cont.docs[ch],row=bc.getRow(2+i);ntSetRow(row,[d.nf,d.fornecedor,d.valor,d.datas.join(', '),d.contas.join(' | '),d.parceiro,d.unico,d.lote]);row.eachCell(function(c){c.font=FONT;});row.getCell(3).numFmt=FMT;});
   [12,44,14,14,44,12,11,8].forEach(function(w,i){bc.getColumn(i+1).width=w;});
   wb.calcProperties={fullCalcOnLoad:true};
   return wb;
