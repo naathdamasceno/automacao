@@ -3784,7 +3784,10 @@ function ntRender(){
     ['NF Pref.','NF Contábil','Fornecedor','CNPJ','Data Lanç.','Valor Prefeitura','Valor Contábil','Diferença','Status','Condição','Observação'].map(function(x){return'<th>'+x+'</th>';}).join('')+'</tr>'+
     ls.map(function(l){return'<tr><td>'+(l.nfPref||'')+'</td><td>'+(l.nfCont||'')+'</td><td title="'+esc(l.fornecedor)+'">'+esc(l.fornecedor)+'</td><td>'+esc(ntFmtCnpj(l.cnpj))+'</td><td>'+esc(l.dataLanc)+'</td>'+
       '<td class="n">'+fm(l.vPref)+'</td><td class="n">'+fm(l.vCont)+'</td><td class="n">'+fm(l.dif)+'</td><td><span class="cf-st '+cls[l.status]+'">'+l.status+'</span></td><td'+(/CANCEL|REJEIT/.test(ntNorm(l.cond))?' style="color:#A32D2D;font-weight:500"':'')+'>'+esc(l.cond)+'</td><td style="font-family:inherit">'+esc(l.obs)+'</td></tr>';}).join('')+
-    (ls.length?'':'<tr><td colspan="11" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+'</table></div>';
+    (ls.length?'':'<tr><td colspan="11" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+
+    (ls.length?(function(){var tp=0,tc=0;ls.forEach(function(l){tp+=l.vPref||0;tc+=l.vCont||0;});tp=ntR2(tp);tc=ntR2(tc);
+      return'<tr style="font-weight:600;border-top:1.5px solid #1F1F1F"><td colspan="5">TOTAL ('+ls.length+' nota'+(ls.length>1?'s':'')+(NT.soDiv?', só as que precisam de atenção':'')+')</td>'+
+        '<td class="n">'+fm(tp)+'</td><td class="n">'+fm(tc)+'</td><td class="n">'+fm(ntR2(tc-tp))+'</td><td colspan="3"></td></tr>';})():'')+'</table></div>';
   out.innerHTML=html;
 }
 function ntBaixarExcel(){
