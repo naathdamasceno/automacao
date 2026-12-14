@@ -3457,7 +3457,8 @@ function ntParsePrefPaginas(paginas){
   paginas.forEach(function(items){
     items=items.filter(function(it){return it.str&&it.str.trim();});
     var heads=items.filter(function(it){return NT_COLS[ntNorm(it.str)];});
-    if(heads.length>=5){
+    var temCab=heads.length>=5;
+    if(temCab){
       var h0=heads[0],h1=heads[heads.length-1];
       /* eixo das colunas = coordenada que varia entre os títulos do cabeçalho */
       eixo=Math.abs(h0.a-h1.a)>Math.abs(h0.b-h1.b)?'a':'b';
@@ -3474,10 +3475,15 @@ function ntParsePrefPaginas(paginas){
     if(!cols)return;
     var E=cols.eixo,L=cols.lin;
     var colDe=function(it){var best=null,d=1e9;cols.lista.forEach(function(c){var dd=Math.abs(c.c-it[E]);if(dd<d){d=dd;best=c;}});return d<=25?best.k:null;};
-    var corpo=items.filter(function(it){return Math.abs(it[L]-cols.hRow)>2&&!NT_COLS[ntNorm(it.str)];});
+    /* a linha do cabeçalho só é descartada na página que tem cabeçalho */
+    var corpo=items.filter(function(it){return(!temCab||Math.abs(it[L]-cols.hRow)>2)&&!NT_COLS[ntNorm(it.str)];});
     var ancoras=corpo.filter(function(it){return colDe(it)==='comp'&&/^\d{2}\/\d{4}$/.test(it.str.trim());});
     if(!ancoras.length)return;
-    var desce=(ancoras[0][L]-cols.hRow)>0?1:-1; /* sentido em que as linhas crescem */
+    /* sentido em que as linhas crescem: medido na página do cabeçalho e mantido nas seguintes
+       (nas páginas sem cabeçalho a 1ª nota fica "acima" da posição do cabeçalho da pág. 1, e o sentido saía invertido:
+       a 2ª linha das células quebradas ia para a nota de baixo) */
+    if(temCab||cols.desce===undefined){var dd=ancoras.slice().sort(function(x,y){return Math.abs(x[L]-cols.hRow)-Math.abs(y[L]-cols.hRow);})[0];cols.desce=(dd[L]-cols.hRow)>0?1:-1;}
+    var desce=cols.desce;
     ancoras.sort(function(x,y){return desce*(x[L]-y[L]);});
     var rows=ancoras.map(function(a){return{pos:a[L],cel:{}};});
     corpo.forEach(function(it){
@@ -3529,11 +3535,16 @@ function ntLerContabil(aoa){
   if(hi<0)return null;
   var ix=function(n){return cab.indexOf(n);};
   var C={doc:ix('NUM. DOCUMENTO'),deb:ix('VALOR DEBITO'),cred:ix('VALOR CREDITO'),comp:ix('COMPLEMENTO'),tipo:ix('TIP. LANCAMENTO'),
-    data:ix('DATA MOVIMENTO'),conta:ix('CONTA CONTABIL'),desc:ix('DESCRICAO (PLANO DE CONTAS)'),parc:ix('COD. PARCEIRO'),unico:ix('NRO. UNICO'),lote:ix('NUM. LOTE')};
+    data:ix('DATA MOVIMENTO'),conta:ix('CONTA CONTABIL'),desc:ix('DESCRICAO (PLANO DE CONTAS)'),parc:ix('COD. PARCEIRO'),unico:ix('NRO. UNICO'),lote:ix('NUM. LOTE'),padrao:ix('DESCRICAO (PADRAO)')};
   var docs={},ordem=[];
+  /* o relatório traz todos os lançamentos do período (receitas, PIS/COFINS/ISS, pagamentos...):
+     quando há lançamentos de "serviço tomado", fica só com eles */
+  var ehTomado=function(r){return/TOMAD/.test(ntNorm((C.padrao>=0?r[C.padrao]:'')+' '+(r[C.comp]||'')));};
+  var soTomados=false;for(var t=hi+1;t<aoa.length;t++){if(ehTomado(aoa[t]||[])){soTomados=true;break;}}
   for(var j=hi+1;j<aoa.length;j++){
     var r=aoa[j]||[],nd=r[C.doc];
     if(nd===null||nd===undefined||nd==='')continue;
+    if(soTomados&&!ehTomado(r))continue;
     var nf=parseInt(String(nd).replace(/\D/g,''),10);if(isNaN(nf))continue;
     var comp=String(r[C.comp]||''),m=comp.match(/NF\S*\.?\s*\d+\s*-\s*(.+)$/i),forn=m?m[1].trim():comp,parc=r[C.parc];
     /* a mesma numeração (ex.: 2026000001) pode existir em fornecedores diferentes: a nota é número + fornecedor */
@@ -3559,7 +3570,16 @@ function ntConciliar(pref,cont,parc){
   cont.ordem.forEach(function(ch){ntChaves(cont.docs[ch].nf).forEach(function(k){(idx[k]=idx[k]||[]).push(ch);});});
   var livres=function(nf){return(idx[nf]||[]).filter(function(ch){return!usados[ch];});};
   /* mesmo fornecedor? true / false / null (sem CNPJ para comparar) */
-  var mesmoForn=function(p,ch){var c=cont.docs[ch];if(p.cnpj&&c.cnpj)return p.cnpj===c.cnpj;var pc=cnpjParc[p.cnpj];return pc!==undefined&&c.parceiro!==''?pc===c.parceiro:null;};
+  /* quando o parceiro não está na relação, ainda dá para comparar:
+     MEI com a raiz do CNPJ no nome ("68.152.617 VINICIUS ...") e o nome do fornecedor x nome do CNPJ da Prefeitura */
+  var nomeChave=function(n){return ntNorm(n).replace(/^\d{2}\.\d{3}\.\d{3}\s+/,'').replace(/[^A-Z0-9 ]/g,' ').split(' ').filter(function(w){return w.length>2&&!/^(LTDA|EIRELI|ME|EPP|SA|S\/A|CIA|DOS|DAS|DES|COM)$/.test(w);}).slice(0,2).join(' ');};
+  var mesmoForn=function(p,ch){var c=cont.docs[ch];if(p.cnpj&&c.cnpj)return p.cnpj===c.cnpj;
+    var raiz=(String(c.fornecedor||'').match(/^(\d{2}\.\d{3}\.\d{3})\s/)||[])[1];
+    if(raiz&&p.cnpj)return p.cnpj.slice(0,8)===raiz.replace(/\D/g,'');
+    var pc=cnpjParc[p.cnpj];if(pc!==undefined&&c.parceiro!=='')return pc===c.parceiro;
+    var np=p.cnpj&&parc&&parc.porCnpj[p.cnpj];
+    if(np&&c.fornecedor){var a=nomeChave(np),b=nomeChave(c.fornecedor);if(a&&b)return a===b||a.split(' ')[0]===b.split(' ')[0]&&(a.indexOf(b)===0||b.indexOf(a)===0);}
+    return null;};
   var igualV=function(p,ch){return Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;};
   var casar=function(p,ch,t,obs){usados[ch]=1;var c=cont.docs[ch];if(p.cnpj&&c.parceiro!=='')cnpjParc[p.cnpj]=c.parceiro;linhas.push({t:t,p:p,c:c,obs:obs||''});};
   var pega=function(lista,p){lista.sort(function(x,y){return Math.abs(cont.docs[x].valor-p.valor)-Math.abs(cont.docs[y].valor-p.valor);});return lista[0];};
@@ -3570,24 +3590,25 @@ function ntConciliar(pref,cont,parc){
   prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===null&&igualV(p,ch);});if(c.length)casar(p,c[0],'num');else prox.push(p);});fila=prox;
   /* 3) mesmo número e mesmo fornecedor, valor diferente */
   prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===true;});if(c.length)casar(p,pega(c,p),'num');else prox.push(p);});fila=prox;
-  /* 4) mesmo número, fornecedor sem CNPJ para comparar, valor diferente */
-  prox=[];fila.forEach(function(p){
-    var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===null;});
-    if(c.length)casar(p,pega(c,p),'num',c.length>1?'Há '+c.length+' notas com o número '+p.nf+' na contabilidade; ficou a de valor mais próximo – conferir o fornecedor':'');else prox.push(p);
-  });fila=prox;
   /* 5) mesmo fornecedor e mesmo valor, número diferente */
   prox=[];fila.forEach(function(p){var c=cont.ordem.filter(function(ch){return!usados[ch]&&mesmoForn(p,ch)===true&&igualV(p,ch);});if(c.length===1)casar(p,c[0],'valor');else prox.push(p);});fila=prox;
   /* 6) mesmo número e mesmo valor, mas o CNPJ do fornecedor não bate */
   prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===false&&igualV(p,ch);});if(c.length)casar(p,c[0],'forn');else prox.push(p);});fila=prox;
   /* 7) só pelo valor (fornecedor sem CNPJ para comparar) */
-  fila.forEach(function(p){
+  prox=[];fila.forEach(function(p){
     var c=cont.ordem.filter(function(ch){return!usados[ch]&&mesmoForn(p,ch)!==false&&igualV(p,ch);});
-    if(c.length===1)casar(p,c[0],'valor');else linhas.push({t:'so_pref',p:p,c:null});
-  });
+    if(c.length===1)casar(p,c[0],'valor');else prox.push(p);
+  });fila=prox;
+  /* por último (antes era o passo 4): mesmo número, fornecedor sem como comparar e valor diferente — é o casamento mais fraco */
+  prox=[];fila.forEach(function(p){
+    var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===null;});
+    if(c.length)casar(p,pega(c,p),'num',c.length>1?'Há '+c.length+' notas com o número '+p.nf+' na contabilidade; ficou a de valor mais próximo – conferir o fornecedor':'');else prox.push(p);
+  });fila=prox;
+  fila.forEach(function(p){linhas.push({t:'so_pref',p:p,c:null});});
   cont.ordem.forEach(function(ch){if(!usados[ch])linhas.push({t:'so_cont',p:null,c:cont.docs[ch]});});
   var res=linhas.map(function(l){
     var p=l.p,c=l.c,vp=p?p.valor:null,vc=c?c.valor:null,st,obs='';
-    if(l.t==='so_pref'){st='Só na Prefeitura';obs='Nota declarada na Prefeitura sem lançamento contábil';}
+    if(l.t==='so_pref'){st='Só na Prefeitura';obs=/CANCEL|REJEIT/.test(ntNorm(ntCondicao(p)))?'Nota '+ntCondicao(p).toLowerCase()+' na Prefeitura: normalmente não tem lançamento':'Nota declarada na Prefeitura sem lançamento contábil';}
     else if(l.t==='so_cont'){st='Só na Contabilidade';obs='Nota lançada que não consta no relatório da Prefeitura';}
     else{
       var igual=Math.abs(vp-vc)<=NT_TOL;
