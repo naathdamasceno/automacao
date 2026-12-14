@@ -3583,7 +3583,9 @@ function ntConciliar(pref,cont,parc){
   var igualV=function(p,ch){return Math.abs(cont.docs[ch].valor-p.valor)<=NT_TOL;};
   var casar=function(p,ch,t,obs){usados[ch]=1;var c=cont.docs[ch];if(p.cnpj&&c.parceiro!=='')cnpjParc[p.cnpj]=c.parceiro;linhas.push({t:t,p:p,c:c,obs:obs||''});};
   var pega=function(lista,p){lista.sort(function(x,y){return Math.abs(cont.docs[x].valor-p.valor)-Math.abs(cont.docs[y].valor-p.valor);});return lista[0];};
-  var fila=pref.linhas.slice(),prox;
+  /* notas Canceladas ou Rejeitadas na Prefeitura ficam fora do confronto */
+  var foraConf=pref.linhas.filter(function(p){return/CANCEL|REJEIT/.test(ntNorm(ntCondicao(p)));});
+  var fila=pref.linhas.filter(function(p){return foraConf.indexOf(p)<0;}),prox;
   /* 1) mesmo número, mesmo fornecedor (CNPJ) e mesmo valor */
   prox=[];fila.forEach(function(p){var c=livres(p.nf).filter(function(ch){return mesmoForn(p,ch)===true&&igualV(p,ch);});if(c.length)casar(p,c[0],'num');else prox.push(p);});fila=prox;
   /* 2) mesmo número e mesmo valor, fornecedor sem CNPJ para comparar */
@@ -3627,7 +3629,7 @@ function ntConciliar(pref,cont,parc){
   res.sort(function(a,b){return(NT_STATUS.indexOf(a.status)-NT_STATUS.indexOf(b.status))||((a.nfPref||a.nfCont||0)-(b.nfPref||b.nfCont||0));});
   var resumo={};NT_STATUS.forEach(function(s){resumo[s]={n:0,vp:0,vc:0};});
   res.forEach(function(r){var x=resumo[r.status];x.n++;x.vp=ntR2(x.vp+(r.vPref||0));x.vc=ntR2(x.vc+(r.vCont||0));});
-  return{linhas:res,resumo:resumo};
+  return{linhas:res,resumo:resumo,ignoradas:foraConf};
 }
 
 /* Condição da nota no relatório da Prefeitura (Aceita, Aceite Tácito, Rejeitada, Cancelada...).
@@ -3798,7 +3800,8 @@ function ntRender(){
   var html='<div class="card"><div class="cf-chips">'+
     '<div class="cf-chip good"><div class="cf-n">'+rs['OK'].n+'</div><div class="cf-l">Notas OK</div><div class="cf-d">R$ '+_fmtBR(rs['OK'].vp)+'</div></div>'+
     chip('Diferença de valor','bad')+chip('Fornecedor diferente','bad')+chip('Só na Prefeitura','bad')+chip('Só na Contabilidade','warn')+chip('Possível correspondência','info')+
-  '</div><label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:10px"><input type="checkbox" '+(NT.soDiv?'checked':'')+' onchange="NT.soDiv=this.checked;ntRender()"> Mostrar só o que precisa de atenção</label></div>';
+  '</div>'+(res.ignoradas.length?'<div style="font-size:11px;color:#888;margin-top:8px">'+res.ignoradas.length+' nota(s) Cancelada(s) ou Rejeitada(s) na Prefeitura ficaram fora do confronto: NF '+res.ignoradas.map(function(p){return p.nf;}).join(', ')+'.</div>':'')+
+  '<label style="display:flex;gap:6px;align-items:center;font-size:12px;margin-top:10px"><input type="checkbox" '+(NT.soDiv?'checked':'')+' onchange="NT.soDiv=this.checked;ntRender()"> Mostrar só o que precisa de atenção</label></div>';
   var cls={'OK':'cf-ok','Diferença de valor':'cf-bad','Fornecedor diferente':'cf-bad','Só na Prefeitura':'cf-bad','Só na Contabilidade':'cf-warn','Possível correspondência':'cf-info'};
   var ls=res.linhas.filter(function(l){return!NT.soDiv||l.status!=='OK';});
   html+='<div class="preview-wrap card" style="padding:.5rem"><table class="preview-table cf-tab"><tr>'+
