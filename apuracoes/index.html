@@ -3568,7 +3568,8 @@ function ntConciliar(pref,cont,parc){
   /* com a relação de parceiros, cada nota contábil ganha o CNPJ do fornecedor */
   cont.ordem.forEach(function(ch){var d=cont.docs[ch],pc=parc&&parc.porCod[String(d.parceiro)];d.cnpj=pc?pc.cnpj:'';});
   cont.ordem.forEach(function(ch){ntChaves(cont.docs[ch].nf).forEach(function(k){(idx[k]=idx[k]||[]).push(ch);});});
-  var livres=function(nf){return(idx[nf]||[]).filter(function(ch){return!usados[ch];});};
+  /* número com o ano na frente (2026000001) vale também só pelo final (1), dos dois lados */
+  var livres=function(nf){var out=[];ntChaves(nf).forEach(function(k){(idx[k]||[]).forEach(function(ch){if(!usados[ch]&&out.indexOf(ch)<0)out.push(ch);});});return out;};
   /* mesmo fornecedor? true / false / null (sem CNPJ para comparar) */
   /* quando o parceiro não está na relação, ainda dá para comparar:
      MEI com a raiz do CNPJ no nome ("68.152.617 VINICIUS ...") e o nome do fornecedor x nome do CNPJ da Prefeitura */
