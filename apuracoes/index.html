@@ -2976,8 +2976,10 @@ function cfRegra(regras,secao,cfop,tipo){
   if(!row)return{txt:'CFOP não cadastrado',cad:false};
   var idx=CF_COL_REGRA[secao][tipo];
   if(idx===undefined)return{txt:'',cad:true}; /* IPI: sem coluna nas regras */
-  var x=row[idx];
-  return{txt:x===null||x===undefined?'':String(x),cad:true};
+  var x=row[idx],txt=x===null||x===undefined?'':String(x);
+  /* Entradas, TOTAL: Regra + Regra Despesa (coluna E), ex.: "180" + ", 181, 245" */
+  if(secao==='E'&&tipo==='TOTAL'){var ed=row[4]===null||row[4]===undefined?'':String(row[4]);if(ed!=='')txt+=(ed.charAt(0)===','?'':', ')+ed;}
+  return{txt:txt,cad:true};
 }
 
 /* ── PDF Registro de Apuração de ICMS (Modelo P9): linhas de CFOP de Entradas e Saídas ── */
@@ -3226,7 +3228,9 @@ function cfMontarWorkbook(ExcelJS,ctx){
     row.getCell(9).value={formula:'ROUND(G'+r+'-H'+r+',2)',result:l.dif};
     row.getCell(10).value=l.aplic?{formula:'IF($O'+r+'="Sim",SUMIFS(Apuracao_PDF!$'+(l.tipo==='TOTAL'?'E':'G')+':$'+(l.tipo==='TOTAL'?'E':'G')+',Apuracao_PDF!$B:$B,$B'+r+',Apuracao_PDF!$C:$C,$A'+r+',Apuracao_PDF!$D:$D,$D'+r+'),"")',result:l.pdf===null?'':l.pdf}:'';
     row.getCell(11).value={formula:'IF($J'+r+'="","",ROUND($H'+r+'-$J'+r+',2))',result:l.difPdf===null?'':l.difPdf};
-    row.getCell(12).value=colRegra?{formula:'IFERROR(INDEX('+IND(shR,colRegra)+',MATCH($D'+r+','+IND(shR,colCfop)+',0))&"","CFOP não cadastrado")',result:l.regra}:'';
+    var mt='MATCH($D'+r+','+IND(shR,colCfop)+',0)',ix=function(col){return 'INDEX('+IND(shR,col)+','+mt+')&""';};
+    var fRegra=(l.secao==='E'&&l.tipo==='TOTAL')?ix('D')+'&IF('+ix('E')+'="","",IF(LEFT('+ix('E')+',1)=",","",", ")&'+ix('E')+')':ix(colRegra);
+    row.getCell(12).value=colRegra?{formula:'IFERROR('+fRegra+',"CFOP não cadastrado")',result:l.regra}:'';
     row.getCell(13).value={formula:'IF($N'+r+'="Só no PDF","Falta na planilha",IF(AND($J'+r+'<>"",$P'+r+'="Não"),"Falta no PDF",IF(OR(AND(ABS($I'+r+')>0.005,$R'+r+'<>"Sim"),AND(IF($K'+r+'="",0,ABS($K'+r+'))>0.005,$S'+r+'<>"Sim")),"Diferença",IF($L'+r+'="CFOP não cadastrado","Sem regra",IF(AND(OR($F'+r+'="TOTAL",$F'+r+'="ICMS"),$O'+r+'="Não"),"Não validada","OK")))))',result:l.status};
     row.getCell(14).value=l.origem;
     row.getCell(15).value={formula:'IF(COUNTIF(Apuracao_PDF!$B:$B,$B'+r+')>0,"Sim","Não")',result:l.temPdf?'Sim':'Não'};
