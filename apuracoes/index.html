@@ -1681,7 +1681,21 @@ function marcarDuplicados(){
   });
 }
 
+/* prévia e arquivo na ordem: empresa, depois CNPJ (Matriz, 0003, 0005...), depois competência */
+function ordenarArquivosICMS(){
+  var chave=function(a){
+    var e=a.empresaKey&&db.empresas[a.empresaKey],nome=e?String(e.nome):'~';
+    var cn=normCnpj(a.cnpj||'');
+    if(!cn&&e){getFiliais(e).forEach(function(f){if(String(f.fil)===String(a.filial))cn=normCnpj(f.cnpj);});}
+    var mm=String(a.mesano||'').split('/');
+    return[a.erro?1:0,nome,cn||'99999999999999',(mm[1]||'')+(mm[0]||'')];
+  };
+  var ord=arquivos.map(function(a,i){return{a:a,i:i,k:chave(a)};});
+  ord.sort(function(x,y){for(var j=0;j<4;j++){if(x.k[j]<y.k[j])return-1;if(x.k[j]>y.k[j])return 1;}return x.i-y.i;});
+  ord.forEach(function(o,i){arquivos[i]=o.a;});
+}
 function renderPreviewAll(){
+  ordenarArquivosICMS();
   marcarDuplicados();atualizarLimpar('ap');
   var prevEl=document.getElementById('prev-card');
   var novosEl=document.getElementById('novos-alert');
