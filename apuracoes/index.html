@@ -3244,6 +3244,8 @@ function cfMontarWorkbook(ExcelJS,ctx){
     row.getCell(20).value={formula:comp('K'),result:l.compPdf?'Sim':''};
   });
   [9,7,5,7,44,8,15,15,14,15,15,16,16,16,60,11,8,8,10,10].forEach(function(w,i){conf.getColumn(i+1).width=w;});
+  /* Origem, PDF da filial? e CFOP no PDF? só alimentam as fórmulas do Status: ficam ocultas */
+  [16,17,18].forEach(function(c){conf.getColumn(c).hidden=true;});
   ['G','H','I','J','K','L'].forEach(function(L){for(var r=R0;r<=RN;r++)conf.getCell(L+r).numFmt=CF_NUMFMT;});
   conf.autoFilter={from:{row:12,column:1},to:{row:12,column:20}};
   conf.addConditionalFormatting({ref:'N'+R0+':N'+(RN+500),rules:[
