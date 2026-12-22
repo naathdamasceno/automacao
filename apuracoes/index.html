@@ -2966,7 +2966,18 @@ function cfLerRegras(wb){
 }
 /* Regra do CFOP conforme o TIPO. Entradas: D Regra | F ICMS | G PIS e COFINS.
    Saídas: D Regra Fiscal | E ICMS | F PIS e COFINS. CFOP 1/5 na coluna A, 2/6 na B. */
-var CF_COL_REGRA={E:{TOTAL:3,ICMS:5,PIS:6,COFINS:6},S:{TOTAL:3,ICMS:4,PIS:5,COFINS:5}};
+var CF_COL_REGRA={E:{TOTAL:3,ICMS:5,PIS:6,COFINS:6},S:{TOTAL:3,ICMS:4,PIS:5,COFINS:5}}; /* padrão (layout da 4E) */
+/* Colunas da planilha de regras pelo cabeçalho: a 4E tem "Regra | Regra Despesa | ICMS | PIS e COFINS",
+   a Safra "Regra | ICMS | IPI | PIS e COFINS". Sem cabeçalho reconhecível, usa o padrão. */
+function cfColsRegras(tab,secao){
+  var cab=((tab&&tab.cab)||[]).map(function(x){return cfNorm(x);}),pad=CF_COL_REGRA[secao];
+  var acha=function(re,de){for(var i=de||3;i<cab.length;i++)if(re.test(cab[i]))return i;return-1;};
+  var regra=acha(/^REGRA( FISCAL| \(TOTAL\))?$/);if(regra<0)regra=pad.TOTAL;
+  var desp=acha(/^REGRA DESPESA/,regra+1);if(desp!==regra+1)desp=-1; /* só a Regra Despesa logo depois da Regra */
+  var icms=acha(/ICMS/),ipi=acha(/\bIPI\b/),pc=acha(/PIS/);
+  if(icms<0&&ipi<0&&pc<0){icms=pad.ICMS;pc=pad.PIS;}
+  return{TOTAL:regra,despesa:desp,ICMS:icms,IPI:ipi,PIS:pc,COFINS:pc};
+}
 function cfRegra(regras,secao,cfop,tipo){
   var tab=regras&&(secao==='E'?regras.entradas:regras.saidas);
   if(!tab||!tab.linhas.length)return{txt:'CFOP não cadastrado',cad:false};
@@ -2974,11 +2985,11 @@ function cfRegra(regras,secao,cfop,tipo){
   var row=null;
   for(var i=0;i<tab.linhas.length;i++){var v=tab.linhas[i][col];if(v!==null&&String(v).replace(/\D/g,'')===String(cfop)){row=tab.linhas[i];break;}}
   if(!row)return{txt:'CFOP não cadastrado',cad:false};
-  var idx=CF_COL_REGRA[secao][tipo];
-  if(idx===undefined)return{txt:'',cad:true}; /* IPI: sem coluna nas regras */
+  var C=cfColsRegras(tab,secao),idx=C[tipo];
+  if(idx===undefined||idx<0)return{txt:'',cad:true}; /* ex.: IPI sem coluna nas regras */
   var x=row[idx],txt=x===null||x===undefined?'':String(x);
-  /* Entradas, TOTAL: Regra + Regra Despesa (coluna E), ex.: "180" + ", 181, 245" */
-  if(secao==='E'&&tipo==='TOTAL'){var ed=row[4]===null||row[4]===undefined?'':String(row[4]);if(ed!=='')txt+=(ed.charAt(0)===','?'':', ')+ed;}
+  /* TOTAL: Regra + Regra Despesa quando a planilha tem essa coluna (4E), ex.: "180" + ", 181, 245" */
+  if(tipo==='TOTAL'&&C.despesa>=0){var ed=row[C.despesa]===null||row[C.despesa]===undefined?'':String(row[C.despesa]);if(ed!=='')txt+=(ed.charAt(0)===','?'':', ')+ed;}
   return{txt:txt,cad:true};
 }
 
