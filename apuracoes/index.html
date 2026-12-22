@@ -3072,7 +3072,7 @@ function cfConferir(o){
     if(!rg.cad)obs.push('CFOP não cadastrado nas regras');
     if(aplic&&!temPdf)obs.push(ehIpi?'Filial sem livro de IPI: não validada':'Filial sem PDF: não validada');
     return{secao:g.secao,secaoNome:CF_SECAO[g.secao],fil:g.fil,uf:ufPorFil[g.fil]||'',cfop:g.cfop,desc:CFOP_DESC[String(g.cfop)]||g.desc,tipo:g.tipo,
-      contabil:contabil,fiscal:fiscal,dif:dif,pdf:pdf,difPdf:difPdf,difContPdf:pdf===null?null:cfR2(contabil-pdf),regra:rg.txt,status:status,origem:g.origem,
+      contabil:contabil,fiscal:fiscal,dif:dif,pdf:pdf,difPdf:difPdf,pdf0:pdf===null?0:pdf,difContPdf:cfR2(contabil-(pdf===null?0:pdf)),regra:rg.txt,status:status,origem:g.origem,
       temPdf:temPdf,noPdf:temPdf?!!pl:null,obs:obs.join('; '),aplic:aplic,livro:ehIpi?'IPI':'ICMS',nlin:g.nlin};
   });
   /* Diferenças que se compensam dentro da mesma regra (mesma seção, filial e tipo): ex. CFOP 2102 +X e
@@ -3276,6 +3276,37 @@ function cfMontarWorkbook(ExcelJS,ctx){
   return wb;
 }
 
+/* Excel enxuto: só a aba Conferência Fiscal, com os valores e fórmulas simples
+   (Diferença = Contábil − Fiscal; Dif. Fiscal x PDF = Fiscal − PDF; Dif. Contábil x PDF = Contábil − PDF).
+   CFOP que não está no livro entra com PDF 0,00. */
+function cfMontarWorkbookSimples(ExcelJS,ctx){
+  var res=ctx.res,wb=new ExcelJS.Workbook(),ws=wb.addWorksheet('Conferência Fiscal',{views:[{state:'frozen',ySplit:9}]});
+  var HEAD={type:'pattern',pattern:'solid',fgColor:{argb:'FF000000'}},HFONT={color:{argb:'FF0AE18C'},bold:true};
+  ws.getCell('A1').value='Conferência Fiscal x Contábil por CFOP — '+(ctx.nomeEmp||ctx.sigla)+(ctx.mesano?' — '+ctx.mesano:'');
+  ws.getCell('A1').font={bold:true,size:14};
+  var R0=10,RN=Math.max(R0,R0+res.linhas.length-1),rS='$N$'+R0+':$N$'+RN;
+  [['Divergências (Diferença)','Diferença'],['Faltam na planilha (estão no PDF)','Falta na planilha'],['Faltam no PDF (estão na planilha)','Falta no PDF'],['Sem regra','Sem regra'],['Não validadas (filial sem livro)','Não validada']].forEach(function(t,i){
+    var rn=3+i;ws.mergeCells('A'+rn+':E'+rn);ws.getCell('A'+rn).value=t[0];
+    ws.getCell('F'+rn).value={formula:'COUNTIF('+rS+',"'+t[1]+'")',result:res.linhas.filter(function(l){return l.status===t[1];}).length};
+    ws.getCell('F'+rn).font={bold:true};ws.getCell('F'+rn).alignment={horizontal:'center'};
+  });
+  var cab=['Seção','Filial','UF','CFOP','Descrição','Tipo','Contábil','Fiscal','Diferença','Valor PDF','Dif. Fiscal x PDF','Dif. Contábil x PDF','Regra','Status','Observação'];
+  ws.getRow(9).values=cab;ws.getRow(9).eachCell(function(c){c.fill=HEAD;c.font=HFONT;});
+  res.linhas.forEach(function(l,i){
+    var r=R0+i;
+    ws.getRow(r).values=[l.secaoNome,String(l.fil),l.uf,l.cfop,l.desc,l.tipo,l.contabil,l.fiscal,
+      {formula:'G'+r+'-H'+r,result:cfR2(l.contabil-l.fiscal)},l.pdf0,
+      {formula:'H'+r+'-J'+r,result:cfR2(l.fiscal-l.pdf0)},
+      {formula:'G'+r+'-J'+r,result:l.difContPdf},l.regra,l.status,l.obs];
+  });
+  [9,7,5,7,44,8,15,15,14,15,15,16,16,16,60].forEach(function(w,i){ws.getColumn(i+1).width=w;});
+  ['G','H','I','J','K','L'].forEach(function(L){for(var r=R0;r<=RN;r++)ws.getCell(L+r).numFmt=CF_NUMFMT;});
+  ws.autoFilter={from:{row:9,column:1},to:{row:9,column:15}};
+  var cf=function(v,bg,fg){return{type:'cellIs',operator:'equal',formulae:['"'+v+'"'],style:{fill:{type:'pattern',pattern:'solid',bgColor:{argb:bg}},font:{color:{argb:fg}}}};};
+  ws.addConditionalFormatting({ref:'N'+R0+':N'+RN,rules:[cf('OK','FFC9F7E2','FF00682F'),cf('Diferença','FFFFE5E5','FFA32D2D'),cf('Falta na planilha','FFFFE5E5','FFA32D2D'),cf('Falta no PDF','FFFFE5E5','FFA32D2D'),cf('Sem regra','FFFFF1D6','FF854F0B'),cf('Não validada','FFE6F1FB','FF185FA5')]});
+  return wb;
+}
+
 /* ── tela ── */
 function paneConferencia(){
   return '<div class="step-label">1 — Empresa e regras de CFOP</div><div class="divider"></div>'+
@@ -3443,7 +3474,7 @@ function cfRender(){
   html+='<div class="preview-wrap card" style="padding:.5rem"><table class="preview-table cf-tab"><tr>'+
     ['Seção','Fil','CFOP','Descrição','Tipo','Contábil','Fiscal','Diferença','PDF','Dif. Fiscal x PDF','Dif. Contábil x PDF','Regra','Status','Observação'].map(function(x){return'<th>'+x+'</th>';}).join('')+'</tr>'+
     ls.map(function(l){return'<tr><td>'+l.secaoNome+'</td><td>'+esc(l.fil)+(l.uf?' '+esc(l.uf):'')+'</td><td>'+l.cfop+'</td><td title="'+esc(l.desc)+'">'+esc(String(l.desc).slice(0,32))+'</td><td>'+l.tipo+'</td>'+
-      '<td class="n">'+fm(l.contabil)+'</td><td class="n">'+fm(l.fiscal)+'</td><td class="n">'+fm(l.dif)+'</td><td class="n">'+fm(l.pdf)+'</td><td class="n">'+fm(l.difPdf)+'</td><td class="n">'+fm(l.difContPdf)+'</td>'+
+      '<td class="n">'+fm(l.contabil)+'</td><td class="n">'+fm(l.fiscal)+'</td><td class="n">'+fm(l.dif)+'</td><td class="n">'+fm(l.pdf0)+'</td><td class="n">'+fm(l.difPdf)+'</td><td class="n">'+fm(l.difContPdf)+'</td>'+
       '<td>'+esc(l.regra)+'</td><td><span class="cf-st '+cls[l.status]+'">'+l.status+'</span></td><td style="font-family:inherit">'+esc(l.obs)+'</td></tr>';}).join('')+
     (ls.length?'':'<tr><td colspan="14" style="text-align:center;color:#00682F">Nada pendente.</td></tr>')+'</table></div>';
   out.innerHTML=html;
@@ -3453,7 +3484,7 @@ function cfBaixarExcel(){
   if(!CF.res||!c.e)return;
   st.textContent='Gerando Excel…';st.className='status-msg';
   carregarExcelJS().then(function(ExcelJS){
-    var wb=cfMontarWorkbook(ExcelJS,{res:CF.res,sigla:c.sigla,nomeEmp:c.nomeEmp,mesano:c.mesano,bases:c.bases,pdfs:c.pdfs,filiais:c.filiais,regras:c.regras});
+    var wb=cfMontarWorkbookSimples(ExcelJS,{res:CF.res,sigla:c.sigla,nomeEmp:c.nomeEmp,mesano:c.mesano,bases:c.bases,pdfs:c.pdfs,filiais:c.filiais,regras:c.regras});
     return wb.xlsx.writeBuffer();
   }).then(function(buf){
     var nome='CONFERENCIA_FISCAL_'+c.sigla+(c.mesano?'_'+c.mesano.replace('/','_'):'')+'.xlsx';
