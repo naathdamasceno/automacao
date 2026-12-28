@@ -1523,8 +1523,13 @@ function lancsComManuaisPC(a,e){
    Valor negativo inverte. Além disso, cada regra pode ser invertida à mão (botão ⇄), e isso fica gravado na empresa. */
 function viraAutoPC(e,t){
   if(typeof chaveNomePC!=='function'||!/DIFERENCA/.test(normHeader(t.label)))return false;
-  var ci=contasImpostoPC(e,impostoDaRegra(t));if(!ci)return false;
-  var d=String(t.deb),c=String(t.cred);
+  var imp=impostoDaRegra(t),ci=contasImpostoPC(e,imp),d=String(t.deb),c=String(t.cred);
+  if(!ci){
+    /* sem "Aproveitamento de crédito" (4E): o imposto a recuperar é o crédito da regra "APURAÇÃO DE PIS/COFINS" (27/28).
+       Diferença positiva: D 27/28 e C contrapartida; negativa: C 27/28 e D contrapartida. */
+    var ap=regraApuracaoPC(e,imp);
+    return!!ap&&c===String(ap.cred)&&d!==String(ap.cred);
+  }
   if(d===ci.recolher&&c!==ci.recolher)return true;
   if(c===ci.recuperar&&d!==ci.recuperar)return true;
   return false;
@@ -1623,7 +1628,7 @@ function blocoManuaisPC(a,e){
         (win?'<button type="button" class="btn btn-secondary btn-sm" title="Trocar Débito e Crédito desta regra (fica gravado na empresa)" aria-label="Inverter contas de '+esc(t.label)+'" onclick="inverterRegraPC(\''+esc(a.empresaKey)+'\',\''+esc(t.key)+'\')" style="height:32px'+(man?';background:#FFF1D6;border-color:#EF9F27':'')+'"><i class="ti ti-arrows-exchange"></i></button>':'')+
       '</div>';
     }).join('')+
-    '<div style="font-size:10px;color:#888">Deixe em branco ou 0 para não lançar. O valor é sempre positivo: se a diferença for negativa, as contas são invertidas.'+(win?' Diferenças: nos débitos o imposto a recolher fica a crédito e nos créditos o imposto a recuperar fica a débito (conforme a regra "Aproveitamento de crédito"). O botão <i class="ti ti-arrows-exchange"></i> troca D/C da regra e fica gravado na empresa.':'')+'</div>'+
+    '<div style="font-size:10px;color:#888">Deixe em branco ou 0 para não lançar. O valor é sempre positivo: se a diferença for negativa, as contas são invertidas.'+(win?' Diferenças: nos débitos o imposto a recolher fica a crédito e nos créditos o imposto a recuperar fica a débito (conforme a regra "Aproveitamento de crédito" ou "Apuração de PIS/COFINS"). O botão <i class="ti ti-arrows-exchange"></i> troca D/C da regra e fica gravado na empresa.':'')+'</div>'+
   '</div></details>';
 }
 /* Uma linha de digitação por filial (só regras com linha por filial na planilha, ex.: vendas) */
